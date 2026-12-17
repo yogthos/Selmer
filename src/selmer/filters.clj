@@ -114,6 +114,13 @@ map. The rest of the arguments are optional and are always strings."
     (when-not (number? x)
       (throw (ex-info msg {:arg x})))))
 
+(defn- escape-input
+  "HTML-escapes the input of a filter that adds markup to it, unless it's marked as [:safe x]."
+  [x]
+  (if (and (vector? x) (= :safe (first x)))
+    (str (second x))
+    (u/html-escape (str x))))
+
 (defonce filters
          (atom
            {;;; Useful for doing crazy stuff like {{ foo|length-is:3|join:"/" }}
@@ -376,9 +383,10 @@ map. The rest of the arguments are optional and are always strings."
                 [:safe (= n (count coll))]))
 
             ;;; Single newlines become <br />, double newlines mean new paragraph
+            ;;; The input is HTML-escaped, use safe|linebreaks|safe to keep the HTML in it
             :linebreaks
             (fn [s]
-              (let [s  (str s)
+              (let [s  (escape-input s)
                     br (s/replace s #"\n" "<br />")
                     p  (s/replace br #"<br /><br />" "</p><p>")
                     c  (s/replace p #"<p>$" "")]
@@ -388,7 +396,7 @@ map. The rest of the arguments are optional and are always strings."
 
             :linebreaks-br
             (fn [s]
-              (let [s (str s)]
+              (let [s (escape-input s)]
                 (s/replace s #"\n" "<br />")))
 
             ;;; Display text with line numbers

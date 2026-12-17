@@ -1330,6 +1330,19 @@
     (is (= "<br />bar<br />baz"
            (render "{{foo|linebreaks-br|safe}}" {:foo "\nbar\nbaz"})))))
 
+(deftest linebreaks-escape-input
+  (let [x "<b>\n&"]
+    (is (= "<p>&lt;b&gt;<br />&amp;</p>" (render "{{x|linebreaks|safe}}" {:x x})))
+    (is (= "&lt;b&gt;<br />&amp;" (render "{{x|linebreaks-br|safe}}" {:x x})))
+    (is (= "&lt;b&gt;<br />&amp;" (render "{% safe %}{{x|linebreaks-br}}{% endsafe %}" {:x x})))
+    (testing "input marked as safe is left alone"
+      (is (= "<p><b><br />&</p>" (render "{{x|safe|linebreaks|safe}}" {:x x})))
+      (is (= "<b><br />&" (render "{{x|safe|linebreaks-br|safe}}" {:x x}))))
+    (testing "output can still be passed to string filters"
+      (is (= "&lt;b&gt;<hr />&amp;" (render "{{x|linebreaks-br|replace:br:hr|safe}}" {:x x}))))
+    (testing "escaping turned off"
+      (is (= "<b><br />&" (without-escaping (render "{{x|linebreaks-br|safe}}" {:x x})))))))
+
 (deftest linenumbers-test
   (testing "displays text with line numbers"
     (is (= "1. foo\n2. bar\n3. baz"
