@@ -553,14 +553,21 @@ if you wish to render it unescaped use the `safe` filter:
 `(render "{{sequence|length-is:4}}" {:sequence [1 2 3 4]})` => `true`
 
 #### linebreaks
-Single newlines become `<br />`, double newlines mean new paragraph. Content will
-be escaped by default.
+Single newlines become `<br />`, double newlines mean new paragraph. HTML in the
+input is escaped, the tags added by the filter are not.
 
-`(render "{{foo|linebreaks|safe}}" {:foo "\nbar\nbaz"})` => `"<p><br />bar<br />baz</p>"`
+`(render "{{foo|linebreaks}}" {:foo "\nbar\nbaz"})` => `"<p><br />bar<br />baz</p>"`
+
+`(render "{{foo|linebreaks}}" {:foo "<b>bar</b>\nbaz"})` => `"<p>&lt;b&gt;bar&lt;/b&gt;<br />baz</p>"`
+
+To keep HTML that you trust in the input, mark it as safe first:
+
+`(render "{{foo|safe|linebreaks}}" {:foo "<b>bar</b>\nbaz"})` => `"<p><b>bar</b><br />baz</p>"`
 
 #### linebreaks-br
-like `linebreaks` but doesn't insert `<p>` tags.
-`(render "{{foo|linebreaks-br|safe}}" {:foo "\nbar\nbaz"})` => `"<br />bar<br />baz"`
+like `linebreaks` but doesn't insert `<p>` tags. The input is escaped in the same way.
+
+`(render "{{foo|linebreaks-br}}" {:foo "\nbar\nbaz"})` => `"<br />bar<br />baz"`
 
 #### linenumbers
 Displays text with line numbers.

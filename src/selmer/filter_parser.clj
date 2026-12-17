@@ -30,6 +30,16 @@
     (.substring s 1 (dec (count s)))
     s))
 
+(defn- safe-value?
+  "True for values marked as [:safe value]."
+  [x]
+  (and (vector? x) (= :safe (first x))))
+
+(defn- unwrap-safe
+  "Returns the value inside [:safe value], anything else is returned as is."
+  [x]
+  (if (safe-value? x) (second x) x))
+
 (defn escape-html
   "Must have the form [:safe safe-string] to prevent escaping. Alternatively,
   you can call selmer.util/turn-off-escaping! to turn it off completely.
@@ -37,8 +47,7 @@
   If it is marked as :safe, the value will be returned as-is, otherwise it
   will be converted to a string even if it is not escaped."
   [x]
-  (if (and (vector? x)
-           (= :safe (first x)))
+  (if (safe-value? x)
     (second x)
     (let [s (str x)]
       (escape-html* s))))
@@ -65,10 +74,22 @@ to the filters. Only strips enclosing doublequotes for now."
         (get-in context-map accessor arg))
       arg)))
 
+(defn- escape-filter-input
+  "Escapes a value passed to a filter that adds HTML, unless it's marked as safe."
+  [x]
+  (cond
+    (nil? x)        nil
+    (safe-value? x) (str (second x))
+    :else           (escape-html* (str x))))
+
 (defn filter-str->fn
   "Turns a filter string like \"pluralize:y:ies\" into a function that
 expects a value obtained from a context map or from a previously
-applied filter."
+applied filter.
+
+Filters get the plain value when it's marked as [:safe value]. Filters that
+add HTML get their input escaped, unless it's marked as safe, and their
+result is marked as safe."
   [s]
   (let [[filter-name & args]
         ;; Ignore colons inside doublequotes
@@ -76,8 +97,13 @@ applied filter."
         args   (fix-filter-args args)
         filter (get-filter filter-name)]
     (if filter
-      (fn [x context-map]
-        (apply filter x (map (lookup-args context-map) args)))
+      (if (:selmer/adds-html (meta filter))
+        (fn [x context-map]
+          [:safe (apply filter
+                        (escape-filter-input x)
+                        (map (comp escape-filter-input (lookup-args context-map)) args))])
+        (fn [x context-map]
+          (apply filter (unwrap-safe x) (map (lookup-args context-map) args))))
       (throw (ex-info (str "No filter defined with the name '" filter-name "'")
                       {:filter-name filter})))))
 
@@ -131,13 +157,6 @@ applied filter."
             (some #(re-matches #"@.+" %)
                   (fix-filter-args (rest (re-seq #"(?:[^:\"]|\"[^\"]*\")+" s)))))
           filter-strs)))
-
-(defn- unwrap-safe
-  "Returns the value inside [:safe value], anything else is returned as is."
-  [x]
-  (if (and (vector? x) (= :safe (first x)))
-    (second x)
-    x))
 
 (defn compile-filter-body
   "Turns a string like foo|filter1:x|filter2:y into a fn that expects a
