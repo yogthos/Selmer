@@ -45,6 +45,28 @@
   `(binding [*escape-variables* false]
      ~@body))
 
+(defn html-escape
+  "HTML-escapes the given string. Escapes the same characters as django's escape."
+  [^String s]
+  ;; This method is "Java in Clojure" for serious speedups.
+  ;; Stolen from davidsantiago/quoin and modified.
+  (if *escape-variables*
+    (let [slength (count s)
+          sb      (StringBuilder. slength)]
+      (loop [idx 0]
+        (if (>= idx slength)
+          (.toString sb)
+          (let [c (char (.charAt s idx))]
+            (case c
+              \& (.append sb "&amp;")
+              \< (.append sb "&lt;")
+              \> (.append sb "&gt;")
+              \" (.append sb "&quot;")
+              \' (.append sb "&#39;")
+              (.append sb c))
+            (recur (inc idx))))))
+    s))
+
 (defn pattern [& content]
   (re-pattern (string/join content)))
 

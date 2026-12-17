@@ -516,10 +516,12 @@ map. The rest of the arguments are optional and are always strings."
             ;; the `email` filter takes one positional argument:
             ;; * validate? if present and equal to "false", do not throw exception if email appears
             ;;        invalid. Default behaviour is do throw an exception.
+            ;; The address is HTML-escaped whether or not it's validated.
             (fn [email & [validate?]]
               (if (or (and validate? (false? (Boolean/parseBoolean validate?)))
                       (re-matches #"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,6}$" email))
-                [:safe (str "<a href='mailto:" email "'>" email "</a>")]
+                (let [email (u/html-escape (str email))]
+                  [:safe (str "<a href='mailto:" email "'>" email "</a>")])
                 (throw (Exception. (str email " does not appear to be a valid email address")))))
 
             :phone
@@ -530,6 +532,7 @@ map. The rest of the arguments are optional and are always strings."
             ;;        invalid. Default behaviour is do throw an exception.
             ;; Both arguments are optional, when a single argument is supplied and parses as a boolean
             ;;        it is inferred as `validate?` otherwise as `national-prefix`
+            ;; The number is HTML-escaped whether or not it's validated.
             (fn [phone & [arg1 arg2]]
               (let [[national-prefix validate?] (cond
                                                   ;both national-prefix and validate? flags are supplied
@@ -549,7 +552,8 @@ map. The rest of the arguments are optional and are always strings."
                              phone)]
                 (if (or (false? validate?)
                         (re-matches #"[0-9 +-]*" number))
-                  [:safe (str "<a href='tel:" (s/replace number #"\s+" "-") "'>" phone "</a>")]
+                  [:safe (str "<a href='tel:" (u/html-escape (s/replace number #"\s+" "-"))
+                              "'>" (u/html-escape (str phone)) "</a>")]
                   (throw (Exception. (str number " does not appear to be a valid phone number"))))))
 
             :name

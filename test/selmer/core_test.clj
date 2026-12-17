@@ -928,6 +928,14 @@
          (render "{{e|email:false}}" {:e "foo@bar"})))
   (is (thrown? Exception (render "{{e|email}}" {:e "foo@bar"}))))
 
+(deftest filter-email-escapes-html
+  (is (= "<a href='mailto:x&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;'>x&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;</a>"
+         (render "{{e|email:false}}" {:e "x'><script>alert(1)</script>"})))
+  (is (= "<a href='mailto:42'>42</a>"
+         (render "{{e|email:false}}" {:e 42})))
+  (is (= "<a href='mailto:<b>'><b></a>"
+         (without-escaping (render "{{e|email:false}}" {:e "<b>"})))))
+
 (deftest filter-01234
   (is (= "<a href='tel:01234-567890'>01234 567890</a>"
          (render "{{p|phone}}" {:p "01234 567890"})))
@@ -947,6 +955,15 @@
   ;; if an international dialing prefix is supplied which doesn't appear
   ;; to be valid (and we're validating), we ought to get an exception.
   (is (thrown? Exception (render "{{p|phone:true:abc}}" {:p "01234 56789"}))))
+
+(deftest filter-phone-escapes-html
+  (is (= "<a href='tel:1&#39;&gt;&lt;svg-onload=alert(1)&gt;'>1&#39;&gt;&lt;svg onload=alert(1)&gt;</a>"
+         (render "{{p|phone:false}}" {:p "1'><svg onload=alert(1)>"})))
+  ;; the prefix can come from the context map too
+  (is (= "<a href='tel:+&#39;&gt;&lt;b&gt;-123'>0123</a>"
+         (render "{{p|phone:@prefix:false}}" {:p "0123" :prefix "'><b>"})))
+  (is (= "<a href='tel:<b>'><b></a>"
+         (without-escaping (render "{{p|phone:false}}" {:p "<b>"})))))
 
 (deftest filter-subs
   (is (= "FOO ..." (render "{{f|subs:0:3:\" ...\"}}" {:f "FOO BAR"}))))
@@ -1351,6 +1368,39 @@
       (is (= "I <3 ponies" (render "{{name|default-if-empty:\"I <3 ponies\"}}" {})))
       (is (= "I <3 ponies" (render "{{name|default-if-empty:\"I <3 ponies\"|safe}}" {})))
       (finally (turn-on-escaping!)))))
+
+(deftest script-style-attributes-escaped
+  (let [x "\"><b>"]
+    (is (= "<script src=\"/a.js\" type=\"&quot;&gt;&lt;b&gt;\"></script>"
+           (render "{% script \"/a.js\" type=t %}" {:t x})
+           (render "{% script \"/a.js\" %}" {:selmer/type x})))
+    (is (= "<script src=\"&quot;&gt;&lt;b&gt;/a.js\" type=\"application/javascript\"></script>"
+           (render "{% script \"/a.js\" %}" {:selmer/context x})))
+    (is (= "<link href=\"&quot;&gt;&lt;b&gt;/a.css\" rel=\"stylesheet\" type=\"text/css\" />"
+           (render "{% style \"/a.css\" %}" {:selmer/context x})))
+    (testing "path from the context map is escaped once"
+      (is (= "<script src=\"/app/a.js?x=1&amp;y=2\" type=\"application/javascript\"></script>"
+             (render "{% script p %}" {:selmer/context "/app" :p "/a.js?x=1&y=2"}))))))
+
+(deftest sum-escapes-non-numbers
+  (is (= "&lt;b&gt;" (render "{% sum x %}" {:x "<b>"})))
+  (is (= "" (render "{% sum x %}" {})))
+  (is (= "3" (render "{% sum x y %}" {:x 1 :y 2}))))
+
+(deftest literal-with-context-args-escaped
+  (is (= "Hi &lt;b&gt;" (render "{{\"Hi \"|add:@n}}" {:n "<b>"})))
+  (is (= "Hi &lt;b&gt;" (render "{{\"Hi \"|add:\"@n\"}}" {:n "<b>"})))
+  (is (= "Hi <b>" (render "{{\"Hi \"|add:@n|safe}}" {:n "<b>"})))
+  (is (= "Hi <b>" (render "{% safe %}{{\"Hi \"|add:@n}}{% endsafe %}" {:n "<b>"})))
+  (testing "literals that only involve template text are left alone"
+    (is (= "<I>" (render "{{\"<i>\"|upper}}" {})))))
+
+(deftest safe-values-are-unwrapped
+  (is (= "<a href='mailto:a@b.com'>a@b.com</a>"
+         (render "{{\"a@b.com\"|email}}" {})
+         (render "{% safe %}{{e|email}}{% endsafe %}" {:e "a@b.com"})))
+  (is (= "<b>" (render "{% safe %}{{e|safe}}{% endsafe %}" {:e "<b>"})))
+  (is (= "no" (render "{% safe %}{% if xs|length-is:3 %}yes{% else %}no{% endif %}{% endsafe %}" {:xs [1]}))))
 
 (deftest without-escaping-test
   (testing "without-escaping macro"
