@@ -1,4 +1,9 @@
-* 1.13.5 - [Feature: Twig-style embed](https://github.com/yogthos/Selmer/pull/343)
+* 1.13.6
+  - security: [escape context values in the `email` and `phone` filters, `script`, `style` and `sum` tags, and literals with filters that take an `@` argument](https://github.com/yogthos/Selmer/pull/346)
+  - security: [escape the input of `linebreaks` and `linebreaks-br`](https://github.com/yogthos/Selmer/pull/347). `|safe` is no longer needed after them; to keep trusted HTML in the value use `{{x|safe|linebreaks}}` - **breaking change**
+  - filters that follow one returning `[:safe x]` now get `x` instead of the vector, and `email` and `phone` return a plain unescaped string when called directly - **breaking change**
+  - fix `[:safe x]` being rendered as a vector inside `{% safe %}` and for literals
+* 1.13.5 - [Feature: Twig-style embed](https://github.com/yogthos/Selmer/pull/343), [allow `embed` to take variables the same way as `include`](https://github.com/yogthos/Selmer/pull/344), [allow tags to span multiple lines](https://github.com/yogthos/Selmer/pull/345)
 * 1.13.4 - fix relfection warning, drop Java 8 from the test matrix (it still works but will not be supported going forward)
 * 1.13.3 - restore previously removed public `selmer.template-parser` utility functions (`parse-defaults`, `split-include-tag`, `wrap-in-variable-tag`, `trim-regex`, `trim-variable-tag`, `trim-expression-tag`, `to-expression-string`, `add-default`, `try-add-default`, `add-defaults-to-variable-tag`, `add-defaults-to-expression-tag`)
 * 1.13.2 - [Fix dynamic values in include with bindings](https://github.com/yogthos/Selmer/pull/330)
