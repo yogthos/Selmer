@@ -928,6 +928,14 @@
          (render "{{e|email:false}}" {:e "foo@bar"})))
   (is (thrown? Exception (render "{{e|email}}" {:e "foo@bar"}))))
 
+(deftest filter-email-escapes-html
+  (is (= "<a href='mailto:x&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;'>x&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;</a>"
+         (render "{{e|email:false}}" {:e "x'><script>alert(1)</script>"})))
+  (is (= "<a href='mailto:42'>42</a>"
+         (render "{{e|email:false}}" {:e 42})))
+  (is (= "<a href='mailto:<b>'><b></a>"
+         (without-escaping (render "{{e|email:false}}" {:e "<b>"})))))
+
 (deftest filter-01234
   (is (= "<a href='tel:01234-567890'>01234 567890</a>"
          (render "{{p|phone}}" {:p "01234 567890"})))
@@ -947,6 +955,15 @@
   ;; if an international dialing prefix is supplied which doesn't appear
   ;; to be valid (and we're validating), we ought to get an exception.
   (is (thrown? Exception (render "{{p|phone:true:abc}}" {:p "01234 56789"}))))
+
+(deftest filter-phone-escapes-html
+  (is (= "<a href='tel:1&#39;&gt;&lt;svg-onload=alert(1)&gt;'>1&#39;&gt;&lt;svg onload=alert(1)&gt;</a>"
+         (render "{{p|phone:false}}" {:p "1'><svg onload=alert(1)>"})))
+  ;; the prefix can come from the context map too
+  (is (= "<a href='tel:+&#39;&gt;&lt;b&gt;-123'>0123</a>"
+         (render "{{p|phone:@prefix:false}}" {:p "0123" :prefix "'><b>"})))
+  (is (= "<a href='tel:<b>'><b></a>"
+         (without-escaping (render "{{p|phone:false}}" {:p "<b>"})))))
 
 (deftest filter-subs
   (is (= "FOO ..." (render "{{f|subs:0:3:\" ...\"}}" {:f "FOO BAR"}))))

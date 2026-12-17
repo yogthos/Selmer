@@ -484,13 +484,13 @@ To conveniently render the current date, see the [now](#now) tag.
 #### email
 Renders an email address as a selectable link.
 
-`(render "{{address|email}}" {:address "mickey@disney.com"})` => `<a href="mickey@disney.com">mickey@disney.com</a>`
+`(render "{{address|email}}" {:address "mickey@disney.com"})` => `<a href='mailto:mickey@disney.com'>mickey@disney.com</a>`
 
 Nota bene, the email filter takes an optional `validate?` argument. If it is present and equal to `false`, the email filter will process any argument as above:
 
-`(render "{{address|email:false}}" {:address "this.is.not.an.email.address"})` => `<a href="this.is.not.an.email.address">this.is.not.an.email.address</a>`
+`(render "{{address|email:false}}" {:address "this.is.not.an.email.address"})` => `<a href='mailto:this.is.not.an.email.address'>this.is.not.an.email.address</a>`
 
-However, if it is not present or is present but not equal to `false`, an obviously invalid email address will cause an exception to be thrown. Validation is done by a simple regular expression; it will not catch all invalid email addresses.
+However, if it is not present or is present but not equal to `false`, an obviously invalid email address will cause an exception to be thrown. Validation is done by a simple regular expression; it will not catch all invalid email addresses. The address is HTML-escaped whether or not it is validated.
 
 #### empty?
 `(render "{% if xs|empty? %}foo{% endif %}" {:xs []})` => `"foo"`
@@ -596,7 +596,7 @@ Thus:
 
 `(render "{{number|phone:44:true}}" {:number "01234 567890"})` => `"<a href='tel:+44-1234-567890'>01234 567890</a>"`
 
-Validation is done by a simple regular expression; it will not catch all invalid phone numbers.
+Validation is done by a simple regular expression; it will not catch all invalid phone numbers. The number is HTML-escaped whether or not it is validated.
 
 #### pluralize
 Returns the correct (English) pluralization based on the variable. This works with many words, but certainly not all (eg. foot/feet, mouse/mice, etc.)
