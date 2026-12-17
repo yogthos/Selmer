@@ -3,7 +3,7 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [literal? parse-literal safe-filter compile-filter-body get-accessor escape-html*]]
+    [selmer.filter-parser :refer [literal? parse-literal safe-filter compile-filter-body get-accessor escape-html escape-html*]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
   (:import [selmer.node TextNode]))
@@ -266,13 +266,15 @@
 
 (defn sum-handler [args _ _ _]
   (fn [context-map]
-    (reduce + (map (fn [val]
-                     (if (= \\ (first val))
-                       (if (str/includes? val ".")
-                         (parse-double-value (subs val 1))
-                         (Integer/parseInt (subs val 1)))
-                       (let [accessor (parse-accessor val)]
-                         (get-in context-map accessor)))) args))))
+    (let [sum (reduce + (map (fn [val]
+                               (if (= \\ (first val))
+                                 (if (str/includes? val ".")
+                                   (parse-double-value (subs val 1))
+                                   (Integer/parseInt (subs val 1)))
+                                 (let [accessor (parse-accessor val)]
+                                   (get-in context-map accessor)))) args))]
+      ;; a single argument is returned by reduce as is, so it may not be a number
+      (if (number? sum) sum (escape-html sum)))))
 
 (defn now-handler [args _ _ _]
   (fn [context-map]
@@ -349,7 +351,7 @@
                    (-> uri                                  ; case of {% style context-param|some-filter:arg1:arg2 %}
                        (compile-filter-body)
                        (apply [context-map])))
-        uri-str (str context uri)]
+        uri-str (str (escape-html context) uri)]
     (if-let [[_ initial-slashes the-rest] (re-matches #"^(/+)(.*)" uri-str)]
       (let [^String rest-part (or the-rest "")]
         (str initial-slashes (.replace rest-part "//" "/")))
@@ -392,7 +394,7 @@
                                  (:selmer/defer args)
                                  (deprecated-key-lookup args :selmer/defer :defer))
                            "defer ")
-            type-attr    (or (:selmer/type args) "application/javascript")
+            type-attr    (escape-html (or (:selmer/type args) "application/javascript"))
             src-attr-val (build-uri-for-script-or-style-tag uri context-map)]
         (str "<script " async-attr defer-attr "src=\"" src-attr-val "\" type=\"" type-attr "\"></script>")))))
 

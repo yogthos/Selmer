@@ -1369,6 +1369,39 @@
       (is (= "I <3 ponies" (render "{{name|default-if-empty:\"I <3 ponies\"|safe}}" {})))
       (finally (turn-on-escaping!)))))
 
+(deftest script-style-attributes-escaped
+  (let [x "\"><b>"]
+    (is (= "<script src=\"/a.js\" type=\"&quot;&gt;&lt;b&gt;\"></script>"
+           (render "{% script \"/a.js\" type=t %}" {:t x})
+           (render "{% script \"/a.js\" %}" {:selmer/type x})))
+    (is (= "<script src=\"&quot;&gt;&lt;b&gt;/a.js\" type=\"application/javascript\"></script>"
+           (render "{% script \"/a.js\" %}" {:selmer/context x})))
+    (is (= "<link href=\"&quot;&gt;&lt;b&gt;/a.css\" rel=\"stylesheet\" type=\"text/css\" />"
+           (render "{% style \"/a.css\" %}" {:selmer/context x})))
+    (testing "path from the context map is escaped once"
+      (is (= "<script src=\"/app/a.js?x=1&amp;y=2\" type=\"application/javascript\"></script>"
+             (render "{% script p %}" {:selmer/context "/app" :p "/a.js?x=1&y=2"}))))))
+
+(deftest sum-escapes-non-numbers
+  (is (= "&lt;b&gt;" (render "{% sum x %}" {:x "<b>"})))
+  (is (= "" (render "{% sum x %}" {})))
+  (is (= "3" (render "{% sum x y %}" {:x 1 :y 2}))))
+
+(deftest literal-with-context-args-escaped
+  (is (= "Hi &lt;b&gt;" (render "{{\"Hi \"|add:@n}}" {:n "<b>"})))
+  (is (= "Hi &lt;b&gt;" (render "{{\"Hi \"|add:\"@n\"}}" {:n "<b>"})))
+  (is (= "Hi <b>" (render "{{\"Hi \"|add:@n|safe}}" {:n "<b>"})))
+  (is (= "Hi <b>" (render "{% safe %}{{\"Hi \"|add:@n}}{% endsafe %}" {:n "<b>"})))
+  (testing "literals that only involve template text are left alone"
+    (is (= "<I>" (render "{{\"<i>\"|upper}}" {})))))
+
+(deftest safe-values-are-unwrapped
+  (is (= "<a href='mailto:a@b.com'>a@b.com</a>"
+         (render "{{\"a@b.com\"|email}}" {})
+         (render "{% safe %}{{e|email}}{% endsafe %}" {:e "a@b.com"})))
+  (is (= "<b>" (render "{% safe %}{{e|safe}}{% endsafe %}" {:e "<b>"})))
+  (is (= "no" (render "{% safe %}{% if xs|length-is:3 %}yes{% else %}no{% endif %}{% endsafe %}" {:xs [1]}))))
+
 (deftest without-escaping-test
   (testing "without-escaping macro"
     (without-escaping

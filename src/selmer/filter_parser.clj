@@ -123,25 +123,49 @@ applied filter."
        (re-seq #"\w*(?:[^|\"]|\"[^\"]*\")+")
        (map str/trim)))
 
+(defn- context-arg?
+  "True if any of the filters takes an argument from the context map, e.g. add:@foo."
+  [filter-strs]
+  (boolean
+    (some (fn [s]
+            (some #(re-matches #"@.+" %)
+                  (fix-filter-args (rest (re-seq #"(?:[^:\"]|\"[^\"]*\")+" s)))))
+          filter-strs)))
+
+(defn- unwrap-safe
+  "Returns the value inside [:safe value], anything else is returned as is."
+  [x]
+  (if (and (vector? x) (= :safe (first x)))
+    (second x)
+    x))
+
 (defn compile-filter-body
   "Turns a string like foo|filter1:x|filter2:y into a fn that expects a
  context-map and will apply the filters one after the other to the value
  from the map. It will escape the end result unless the last
  filter is \"safe\" or when it's called with escape? equal to true,
- which is the default behavior."
+ which is the default behavior.
+
+ String and number literals come from the template, so they're only escaped
+ when a filter is passed an argument from the context map."
   ([s] (compile-filter-body s true))
   ([s escape?]
    (let [[val & filter-strs] (split-value s)
          accessor (parse-accessor val)
          filters  (map filter-str->fn filter-strs)]
      (if (literal? val)
-       (fn [context-map]
-         (apply-filters
-           (parse-literal val)
-           s
-           filter-strs
-           filters
-           context-map))
+       (let [escape-literal? (context-arg? filter-strs)]
+         (fn [context-map]
+           (let [x (apply-filters
+                     (parse-literal val)
+                     s
+                     filter-strs
+                     filters
+                     context-map)]
+             (cond
+               (not escape?) x
+               (and escape-literal? (not (safe-filter context-map))) (escape-html x)
+               :else (unwrap-safe x)))))
        (fn runtime-test [context-map]
          (let [val (reduce get-accessor context-map accessor)]
            (when (or (not (nil? val)) (and selmer.util/*filter-missing-values* (seq filters)))
@@ -153,6 +177,6 @@ applied filter."
                        context-map)]
                ;; Escape by default unless the last filter is 'safe' or safe-filter is set in the context-map
                (cond
-                 (safe-filter context-map) x
-                 escape? (escape-html x)
-                 :else x)))))))))
+                 (not escape?) x
+                 (safe-filter context-map) (unwrap-safe x)
+                 :else (escape-html x))))))))))
