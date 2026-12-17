@@ -956,6 +956,26 @@
   ;; to be valid (and we're validating), we ought to get an exception.
   (is (thrown? Exception (render "{{p|phone:true:abc}}" {:p "01234 56789"}))))
 
+(deftest filter-email-phone-safe-input
+  (is (= "<a href='mailto:a@b.com'>a@b.com</a>"
+         (render "{{e|safe|email}}" {:e "a@b.com"})
+         (render "{{e|email|safe}}" {:e "a@b.com"})))
+  (is (= "<a href='tel:+44-123'>0123</a>"
+         (render "{{p|safe|phone:@prefix}}" {:p "0123" :prefix 44})))
+  (testing "characters that get escaped are still rejected by validation"
+    (doseq [c ["&" "<" ">" "'" "\""]]
+      (is (thrown? Exception (render "{{e|email}}" {:e (str "a" c "@b.com")})))
+      (is (thrown? Exception (render "{{p|phone}}" {:p (str "0123" c)}))))))
+
+(deftest filter-added-without-html-marker
+  (testing "replacing a built-in filter doesn't inherit its escaping"
+    (let [email (:email @filters)]
+      (try
+        (add-filter! :email (fn [x] (str x "!")))
+        (is (= "&lt;b&gt;!" (render "{{e|email}}" {:e "<b>"})))
+        (finally (add-filter! :email email)))
+      (is (= "<a href='mailto:a@b.com'>a@b.com</a>" (render "{{e|email}}" {:e "a@b.com"}))))))
+
 (deftest filter-phone-escapes-html
   (is (= "<a href='tel:1&#39;&gt;&lt;svg-onload=alert(1)&gt;'>1&#39;&gt;&lt;svg onload=alert(1)&gt;</a>"
          (render "{{p|phone:false}}" {:p "1'><svg onload=alert(1)>"})))
@@ -1335,11 +1355,21 @@
     (is (= "<p>&lt;b&gt;<br />&amp;</p>" (render "{{x|linebreaks|safe}}" {:x x})))
     (is (= "&lt;b&gt;<br />&amp;" (render "{{x|linebreaks-br|safe}}" {:x x})))
     (is (= "&lt;b&gt;<br />&amp;" (render "{% safe %}{{x|linebreaks-br}}{% endsafe %}" {:x x})))
+    (testing "safe isn't needed after the filter"
+      (is (= "<p>&lt;b&gt;<br />&amp;</p>" (render "{{x|linebreaks}}" {:x x})))
+      (is (= "&lt;b&gt;<br />&amp;" (render "{{x|linebreaks-br}}" {:x x})))
+      (is (= "<p><b><br />&</p>" (render "{{x|safe|linebreaks}}" {:x x})))
+      (is (= "<p>&lt;b&gt;<br />&amp;</p>"
+             (render "{% with y=x|linebreaks %}{{y}}{% endwith %}" {:x x}))))
     (testing "input marked as safe is left alone"
       (is (= "<p><b><br />&</p>" (render "{{x|safe|linebreaks|safe}}" {:x x})))
       (is (= "<b><br />&" (render "{{x|safe|linebreaks-br|safe}}" {:x x}))))
     (testing "output can still be passed to string filters"
       (is (= "&lt;b&gt;<hr />&amp;" (render "{{x|linebreaks-br|replace:br:hr|safe}}" {:x x}))))
+    (testing "other filters drop the safe marker"
+      (is (= "&lt;B&gt;" (render "{{x|safe|upper}}" {:x "<b>"})))
+      (is (= "&amp;lt;b&amp;gt;&lt;hr /&gt;&amp;amp;"
+             (render "{{x|linebreaks-br|replace:br:hr}}" {:x x}))))
     (testing "escaping turned off"
       (is (= "<b><br />&" (without-escaping (render "{{x|linebreaks-br|safe}}" {:x x})))))))
 

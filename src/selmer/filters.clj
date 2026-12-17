@@ -114,12 +114,12 @@ map. The rest of the arguments are optional and are always strings."
     (when-not (number? x)
       (throw (ex-info msg {:arg x})))))
 
-(defn- escape-input
-  "HTML-escapes the input of a filter that adds markup to it, unless it's marked as [:safe x]."
-  [x]
-  (if (and (vector? x) (= :safe (first x)))
-    (str (second x))
-    (u/html-escape (str x))))
+(defn- adds-html
+  "Marks a filter that adds HTML to its input. The value and the arguments are
+  escaped before they're passed to it, and the result is treated as safe.
+  See selmer.filter-parser/filter-str->fn."
+  [f]
+  (with-meta f {:selmer/adds-html true}))
 
 (defonce filters
          (atom
@@ -383,21 +383,22 @@ map. The rest of the arguments are optional and are always strings."
                 [:safe (= n (count coll))]))
 
             ;;; Single newlines become <br />, double newlines mean new paragraph
-            ;;; The input is HTML-escaped, use safe|linebreaks|safe to keep the HTML in it
             :linebreaks
-            (fn [s]
-              (let [s  (escape-input s)
-                    br (s/replace s #"\n" "<br />")
-                    p  (s/replace br #"<br /><br />" "</p><p>")
-                    c  (s/replace p #"<p>$" "")]
-                (if (re-seq #"</p>$" c)
-                  (str "<p>" c)
-                  (str "<p>" c "</p>"))))
+            (adds-html
+             (fn [s]
+               (let [s  (str s)
+                     br (s/replace s #"\n" "<br />")
+                     p  (s/replace br #"<br /><br />" "</p><p>")
+                     c  (s/replace p #"<p>$" "")]
+                 (if (re-seq #"</p>$" c)
+                   (str "<p>" c)
+                   (str "<p>" c "</p>")))))
 
             :linebreaks-br
-            (fn [s]
-              (let [s (escape-input s)]
-                (s/replace s #"\n" "<br />")))
+            (adds-html
+             (fn [s]
+               (let [s (str s)]
+                 (s/replace s #"\n" "<br />"))))
 
             ;;; Display text with line numbers
             :linenumbers
@@ -524,13 +525,12 @@ map. The rest of the arguments are optional and are always strings."
             ;; the `email` filter takes one positional argument:
             ;; * validate? if present and equal to "false", do not throw exception if email appears
             ;;        invalid. Default behaviour is do throw an exception.
-            ;; The address is HTML-escaped whether or not it's validated.
-            (fn [email & [validate?]]
-              (if (or (and validate? (false? (Boolean/parseBoolean validate?)))
-                      (re-matches #"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,6}$" email))
-                (let [email (u/html-escape (str email))]
-                  [:safe (str "<a href='mailto:" email "'>" email "</a>")])
-                (throw (Exception. (str email " does not appear to be a valid email address")))))
+            (adds-html
+             (fn [email & [validate?]]
+               (if (or (and validate? (false? (Boolean/parseBoolean validate?)))
+                       (re-matches #"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,6}$" email))
+                 (str "<a href='mailto:" email "'>" email "</a>")
+                 (throw (Exception. (str email " does not appear to be a valid email address"))))))
 
             :phone
             ;; The `phone` filter takes two optional positional arguments:
@@ -540,29 +540,28 @@ map. The rest of the arguments are optional and are always strings."
             ;;        invalid. Default behaviour is do throw an exception.
             ;; Both arguments are optional, when a single argument is supplied and parses as a boolean
             ;;        it is inferred as `validate?` otherwise as `national-prefix`
-            ;; The number is HTML-escaped whether or not it's validated.
-            (fn [phone & [arg1 arg2]]
-              (let [[national-prefix validate?] (cond
-                                                  ;both national-prefix and validate? flags are supplied
-                                                  (and arg1 arg2) [arg1 (case arg2 "false" false "true" true)]
-                                                  ;neither national-prefix or validate? flags are supplied
-                                                  (and (nil? arg1) (nil? arg2)) [nil true]
-                                                  ;one of the flags is supplied, if it parses as a boolean assume it's validate?
-                                                  (= arg1 "false") [nil false]
-                                                  (= arg1 "true") [nil true]
-                                                  :else [arg1 true])
-                    number (if
-                             national-prefix
-                             (s/replace
-                               phone
-                               #"^0"
-                               (str "+" national-prefix "-"))
-                             phone)]
-                (if (or (false? validate?)
-                        (re-matches #"[0-9 +-]*" number))
-                  [:safe (str "<a href='tel:" (u/html-escape (s/replace number #"\s+" "-"))
-                              "'>" (u/html-escape (str phone)) "</a>")]
-                  (throw (Exception. (str number " does not appear to be a valid phone number"))))))
+            (adds-html
+             (fn [phone & [arg1 arg2]]
+               (let [[national-prefix validate?] (cond
+                                                   ;both national-prefix and validate? flags are supplied
+                                                   (and arg1 arg2) [arg1 (case arg2 "false" false "true" true)]
+                                                   ;neither national-prefix or validate? flags are supplied
+                                                   (and (nil? arg1) (nil? arg2)) [nil true]
+                                                   ;one of the flags is supplied, if it parses as a boolean assume it's validate?
+                                                   (= arg1 "false") [nil false]
+                                                   (= arg1 "true") [nil true]
+                                                   :else [arg1 true])
+                     number (if
+                              national-prefix
+                              (s/replace
+                                phone
+                                #"^0"
+                                (str "+" national-prefix "-"))
+                              phone)]
+                 (if (or (false? validate?)
+                         (re-matches #"[0-9 +-]*" number))
+                   (str "<a href='tel:" (s/replace number #"\s+" "-") "'>" phone "</a>")
+                   (throw (Exception. (str number " does not appear to be a valid phone number")))))))
 
             :name
             name
