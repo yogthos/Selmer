@@ -470,7 +470,7 @@ so it can access vectors as well as maps."
 (defn hex [algo ^String s]
   (let [algo (case algo
                "md5" "MD5"
-               "sha" "SHA"
+               "sha" "SHA-1"
                "sha256" "SHA-256"
                "sha384" "SHA-384"
                "sha512" "SHA-512"
