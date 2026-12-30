@@ -1582,6 +1582,20 @@
               "594a7eb539453e1ed7")
          (render "{{f|hash:\"sha512\"}}" {:f "foo"}))))
 
+(deftest filter-hash-leading-zero
+  (are [expected algorithm s] (= expected (render "{{s|hash:@algorithm}}" {:s s :algorithm algorithm}))
+    "02e74f10e0327ad868d138f2b4fdd6f0" "md5" "27"
+    "0ade7c2cf97f75d009975f4d720d1fa6c19f4897" "sha" "9"
+    "0b918943df0962bc7a1824c0555a389347b4febdc7cf9d1254406d80ce44e3f9" "sha256" "39"
+    (str "09ee1a81249288b3f4db15eb47a53147d9700e93e0e26ac7"
+         "3c28e7d4ee2dbe3f996b401ac3dd238b6f06b8e0cae2fc9e") "sha384" "14"
+    (str "06df05371981a237d0ed11472fae7c94c9ac0eff1d05413516710d17b10a4fb6"
+         "f4517bda4a695f02d0a73dd4db543b4653df28f5d09dab86f92ffb9b86d01e25") "sha512" "5"))
+
+(deftest filter-hash-non-ascii
+  (is (= "66ddcd97cfdeabb2f6fb8a999b4bc76f" (render "{{s|hash:md5}}" {:s "\u00e9"}))
+      "it's the hash of the text in UTF-8"))
+
 (deftest filter-hash-invalid-hash
   (is (thrown? Exception (render "{{f|hash:\"foo\"}}" {:f "foo"}))))
 
