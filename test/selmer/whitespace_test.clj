@@ -57,6 +57,11 @@
       " b"     "{% ifequal k :a-%} b{% endifequal %}"))
   (testing "string literals"
     (is (= "{{- b" (render "{{ \"{{-\" }} b" {}))))
+  (testing "names that start or end with a dash, with a space next to them"
+    (are [expected template] (= expected (render template {:x- "x-" :-x "-x"}))
+      "a x- b" "a {{ x- }} b"
+      "a -x b" "a {{ -x }} b"
+      "a y b"  "a {% if x- %}y{% endif %} b"))
   (testing "lines drawn in comments"
     (is (= "a  b" (render "a {#--- note ---#} b" {})))
     (is (= "a  b" (render "a {#----#} b" {}))))

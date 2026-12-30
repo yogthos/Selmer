@@ -1378,7 +1378,8 @@ and can be used with variables and comments too:
 ```
 
 A dash at the end of a filter argument is a part of the argument, so `{{xs|join:-}}` still puts dashes between the items.
-Add a space if you need both, as in `{{xs|join:- -}}`.
+Add a space if you need both, as in `{{xs|join:- -}}`. If the name of a variable starts or ends with a dash, then it needs
+a space next to it as well, as in `{{ x- }}`.
 
 ## Missing values
 
