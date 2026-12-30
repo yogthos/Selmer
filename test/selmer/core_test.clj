@@ -2172,7 +2172,10 @@
       "a"    "{{m.1}}"                    {:1 "a"}
       "a"    "{{m.1}}"                    {"1" "a"}
       "a"    "{{m.1}}"                    (sorted-map "1" "a")
-      "a"    "{{m.1}}"                    (java.util.HashMap. {"1" "a"})
+      "a"    "{{m.1}}"                    (java-map "1" "a")
+      "a"    "{{m.1}}"                    (java-map 1 "a")
+      "a"    "{{m.1}}"                    (java-map (int 1) "a")
+      "a"    "{{m.1}}"                    (java.util.TreeMap. ^java.util.Map (java-map (int 1) "a"))
       "a"    "{{m.2024.06.x}}"            {:2024 {:06 {:x "a"}}}
       "a"    "{{m.2024.06.x}}"            {"2024" {"06" {"x" "a"}}}
       "a"    "{{m.99999999999999999999}}" {"99999999999999999999" "a"}
@@ -2297,10 +2300,16 @@
       '("a" "b")
       (map str "ab")
       "ab"
-      (java.util.ArrayList. ["a" "b"])))
+      (java.util.ArrayList. ["a" "b"]))
+    (are [xs i] (= "x" (render "{{xs|get:@i:x}}" {:xs xs :i i}))
+      '("a" "b") -1
+      '("a" "b") -99999999999
+      ["a" "b"]  -1
+      {1 "a"}    -1))
   (testing "a number in a map"
     (are [m] (= "a a x" (render "{{m|get:1}} {{m|get:@i}} {{m|get:2:x}}" {:m m :i 1}))
       {1 "a"}
+      (java-map (int 1) "a")
       {:1 "a"}
       {"1" "a"}))
   (testing "the key as it is comes first"

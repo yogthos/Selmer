@@ -39,16 +39,25 @@
     [(key x) (val x)]
     x))
 
-(defn- lookup-number [m n not-found]
-  (let [m (entry->vector m)]
+(defn- lookup-number
+  "Looks up a number, it's the index if m is a list."
+  [m n not-found]
+  (let [m    (entry->vector m)
+        int? (<= Integer/MIN_VALUE n Integer/MAX_VALUE)]
     (cond
-      (vector? m)    (get m n not-found)
-      ;; nth only takes an int
-      (list-like? m) (if (<= n Integer/MAX_VALUE)
-                       (nth (seq m) n not-found)
-                       not-found)
-      :else          (let [s (str n)]
-                       (lookup m n (lookup m (keyword s) (lookup m s not-found)))))))
+      (vector? m)
+      (get m n not-found)
+
+      (list-like? m)
+      (if int? (nth (seq m) n not-found) not-found)
+
+      :else
+      (let [s (str n)
+            v (lookup m n (lookup m (keyword s) (lookup m s not-found)))]
+        ;; 1 isn't the same key as (int 1) in a Java map
+        (if (and int? (identical? not-found v) (instance? java.util.Map m))
+          (lookup m (int n) not-found)
+          v)))))
 
 (defn- starts-with-digit? [^String s]
   (and (pos? (.length s))
@@ -102,6 +111,7 @@
         (assoc k v)
         (replace-key (string-key k) v))
 
+    ;; k is a string if it has leading zeros
     (list-like? m)
     (assoc (if (vector? m) m (vec m))
            (if (string? k) (u/parse-index k) k)

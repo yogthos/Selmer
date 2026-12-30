@@ -79,11 +79,16 @@
   or to a Java map. Returns a map without an order in that case."
   [m]
   (cond
-    (map? m)                    (if (and (sorted? m) (not-every? keyword? (take 1 (keys m))))
-                                  (into {} m)
-                                  m)
-    (instance? java.util.Map m) (into {} m)
-    :else                       m))
+    (map? m)
+    (if (and (sorted? m) (not-every? keyword? (take 1 (keys m))))
+      (into {} m)
+      m)
+
+    (and (instance? java.util.Map m) (not (associative? m)))
+    (into {} m)
+
+    :else
+    m))
 
 (defn assoc-in*
   "Works best for small collections seemingly."
