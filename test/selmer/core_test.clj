@@ -2078,6 +2078,55 @@
         "(nil 2)"   "{% with m.a=nope %}{% string-keys m/a m/b %}{% endwith %}")
       (finally (remove-tag! :string-keys)))))
 
+(deftest numbers-in-names
+  (testing "an index works for any list, not only for vectors"
+    (doseq [->list [vec
+                    #(apply list %)
+                    #(map identity %)
+                    #(java.util.ArrayList. ^java.util.Collection %)
+                    #(java.util.LinkedList. ^java.util.Collection %)
+                    #(into-array Object %)]]
+      (are [expected s] (= expected (render s {:xs (->list [1 (->list [2 3]) {:a 4} nil])}))
+        "1"     "{{xs.0}}"
+        "2"     "{{xs.1.0}}"
+        "4"     "{{xs.2.a}}"
+        "23"    "{% for x in xs.1 %}{{x}}{% endfor %}"
+        "yes"   "{% if xs.0 = 1 %}yes{% endif %}"
+        "3"     "{% sum xs.0 xs.1.0 %}"
+        "1"     "{{y|default:@xs.0}}"
+        ""      "{{y|default:@xs.3}}"
+        "@xs.4" "{{y|default:@xs.4}}"
+        ""      "{{xs.4}}"
+        ""      "{{xs.99999999999}}")))
+  (testing "a key can be a keyword or a string, the same as for other names"
+    (are [expected s m] (= expected (render s {:m m}))
+      "a"    "{{m.1}}"                    {1 "a"}
+      "a"    "{{m.1}}"                    {:1 "a"}
+      "a"    "{{m.1}}"                    {"1" "a"}
+      "a"    "{{m.1}}"                    (sorted-map "1" "a")
+      "a"    "{{m.1}}"                    (java.util.HashMap. {"1" "a"})
+      "a"    "{{m.2024.06.x}}"            {:2024 {:06 {:x "a"}}}
+      "a"    "{{m.2024.06.x}}"            {"2024" {"06" {"x" "a"}}}
+      "a"    "{{m.99999999999999999999}}" {"99999999999999999999" "a"}
+      "a"    "{{m.1}}"                    {1 "a" :1 "b" "1" "c"}
+      "b"    "{{m.1}}"                    {:1 "b" "1" "c"}
+      ""     "{{y|default:@m.1}}"         {"1" nil}
+      "@m.1" "{{y|default:@m.1}}"         {"2" nil}))
+  (testing "with only sets one of the values"
+    (doseq [m [{5 2 6 3} {:5 2 :6 3} {"5" 2 "6" 3} (sorted-map "5" 2 "6" 3)]]
+      (is (= "1 3" (render "{% with m.5=1 %}{{m.5}} {{m.6}}{% endwith %}" {:m m}))))
+    (doseq [xs [[1 2] '(1 2) (map inc [0 1])]]
+      (is (= "5 2" (render "{% with xs.0=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs}))))
+    (testing "and there's only one value for the key"
+      (is (= "[5 1]" (render "{% with m.5=\"1\" %}{% for k,v in m %}[{{k}} {{v}}]{% endfor %}{% endwith %}" {:m {5 2}})))
+      (add-tag! :values (fn [_ context-map] (pr-str (distinct (vals (:m context-map))))))
+      (try
+        (are [m] (= "(\"1\")" (render "{% with m.5=\"1\" %}{% values %}{% endwith %}" {:m m}))
+          {5 2}
+          {:5 2}
+          {"5" 2})
+        (finally (remove-tag! :values))))))
+
 (deftest filter-numbers-from-the-context-map
   (are [expected s] (= expected
                        (render s {:n 2 :xs [1 2] :name "Sean" :width 6 :digits 123})

@@ -71,7 +71,7 @@ to the filters. Only strips enclosing doublequotes for now."
          (strip-doublequotes s))
        args))
 
-(def ^{:arglists '([m k])} get-accessor
+(def ^{:arglists '([m k] [m k not-found])} get-accessor
   "Returns the value of `k` from map `m`, either as a keyword or string lookup."
   accessor/get-accessor)
 
@@ -89,11 +89,9 @@ to the filters. Only strips enclosing doublequotes for now."
   (fn [arg]
     (if-let [accessor (reference-path arg)]
       (let [parent (reduce get-accessor context-map (butlast accessor))
-            value  (get-accessor parent (last accessor))]
+            value  (get-accessor parent (last accessor) ::missing)]
         ;; nil can be the value too, it's only a literal if there's nothing there
-        (if (and (nil? value) (not (accessor/has-nil? parent (last accessor))))
-          arg
-          value))
+        (if (identical? ::missing value) arg value))
       arg)))
 
 (defn- escape-filter-input

@@ -305,6 +305,10 @@ string keys are ok, but heavily nested context maps with all string key lookups 
 
 `(render "{{foo.bar.baz}}" {:foo {:bar {"baz" "hi"}}})`
 
+A number is the index of an item in a list, or a key like `2024`, `:2024` or `"2024"` in a map:
+
+`(render "{{years.1}}: {{totals.2024}}" {:years (list 2023 2024) :totals {"2024" 5}})` => `"2024: 5"`
+
 Tags are used to add various functionality to the template such as looping and conditions.
 For example, if we wanted to create a list from a collection of items we could use the `for` tag
 as follows:

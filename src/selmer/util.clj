@@ -456,9 +456,14 @@
   (alter-var-root #'*missing-value-formatter* (constantly missing-value-fn))
   (alter-var-root #'*filter-missing-values* (constantly filter-missing-values)))
 
-(defn- parse-long-value [^String s]
-  (when (re-matches #"\d+" s)
-    (Long/valueOf s)))
+(defn- parse-long-value
+  "Returns nil for a string that isn't written like an index. 007 and numbers that are too
+  large for a Long can still be the key of a map."
+  [^String s]
+  (when (re-matches #"0|[1-9]\d*" s)
+    (try
+      (Long/valueOf s)
+      (catch NumberFormatException _ nil))))
 
 (defn fix-accessor
   "Turns strings into keywords and strings like \"0\" into Longs
