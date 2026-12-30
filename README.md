@@ -1032,6 +1032,12 @@ filters can be used inside the for loop:
 
 `(render "{% for x in foo.bar|sort %}{{x}}{% endfor %}" {:foo {:bar [1 4 3 5]}})` => `"1345"`
 
+filters are skipped when the list is missing, except for `default` and `default-if-empty` and the ones after them:
+
+`(render "{% for x in foo|sort|default:@bar %}{{x}}{% endfor %}" {:bar [1 2]})` => `"12"`
+
+`(render "{% for x in foo|sort %}{{x}}{% empty %}no elements{% endfor %}" {})` => `"no elements"`
+
 `(render "{% for i in x %}{% for j in i %}{{j}}-{{forloop.parentloop.counter}}{% endfor %}{% endfor %}" {:x [[:a :b]]})` => `":a-1:b-1"`
 
 #### sum

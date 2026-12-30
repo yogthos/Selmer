@@ -808,6 +808,97 @@
       "[:safe][draft]"  [:safe "draft"]
       "[:safe][[1 2]]"  [:safe [1 2]])))
 
+(deftest for-missing-list-test
+  (testing "the default is used, with or without an empty tag"
+    (are [expected items context-map]
+         (= expected
+            (render (str "{% for x in " items " %}{{x}}{% endfor %}") context-map)
+            (render (str "{% for x in " items " %}{{x}}{% empty %}none{% endfor %}") context-map))
+      "12" "xs|default:@ys"             {:ys [1 2]}
+      "12" "xs|default-if-empty:@ys"    {:ys [1 2]}
+      "12" "xs|default-if-empty:@ys"    {:xs [] :ys [1 2]}
+      "12" "a.b|default:@c.d"           {:a {} "c" {"d" [1 2]}}
+      "ab" "xs|default:\"ab\""          {}
+      "3"  "xs|default:@ys"             {:xs [3] :ys [1 2]}
+      "12" "xs|default:@ys|default:@zs" {:zs [1 2]}))
+  (testing "filters in front of the default need a list, the ones after it get the default"
+    (are [expected items context-map]
+         (= expected
+            (render (str "{% for x in " items " %}{{x}}{% endfor %}") context-map)
+            (render (str "{% for x in " items " %}{{x}}{% empty %}none{% endfor %}") context-map))
+      "21" "xs|sort|default:@ys"        {:ys [2 1]}
+      "12" "xs|default:@ys|sort"        {:ys [2 1]}
+      "13" "xs|sort|default:@ys"        {:xs [3 1] :ys [2 1]}
+      "2"  "xs|sort|default:@ys|drop:1" {:ys [1 2]}))
+  (testing "nothing to loop over"
+    (are [items context-map]
+         (= ["" "none"]
+            [(render (str "{% for x in " items " %}{{x}}{% endfor %}") context-map)
+             (render (str "{% for x in " items " %}{{x}}{% empty %}none{% endfor %}") context-map)])
+      "xs"                         {}
+      "xs|sort"                    {}
+      "xs|take:2|drop:1"           {}
+      "xs|default:@ys"             {}
+      "xs|default:@ys|sort"        {}
+      "xs|default:@ys|default:@zs" {}
+      "xs|default:@ys"             {:ys []}
+      "xs|default-if-empty:@ys"    {:xs []}
+      "xs|first"                   {:xs []}))
+  (testing "false is the same as a missing list when there's a default"
+    (are [expected items context-map]
+         (= expected
+            (render (str "{% for x in " items " %}{{x}}{% endfor %}") context-map)
+            (render (str "{% for x in " items " %}{{x}}{% empty %}none{% endfor %}") context-map))
+      "12" "xs|default:@ys"             {:xs false :ys [1 2]}
+      "ab" "xs|default:\"ab\""          {:xs false}
+      "12" "xs|default-if-empty:@ys"    {:xs false :ys [1 2]}
+      "12" "xs|safe|default:@ys"        {:xs false :ys [1 2]}
+      "21" "xs|sort|default:@ys"        {:xs false :ys [2 1]}
+      "12" "xs|default:@ys|default:@zs" {:xs false :zs [1 2]}
+      "12" "xs|default:@ys|default:@zs" {:ys false :zs [1 2]})
+    (are [items context-map]
+         (= ["" "none"]
+            [(render (str "{% for x in " items " %}{{x}}{% endfor %}") context-map)
+             (render (str "{% for x in " items " %}{{x}}{% empty %}none{% endfor %}") context-map)])
+      "xs|default:@ys"             {:xs false}
+      "xs|default:@ys"             {:ys false}
+      "xs|default:@ys"             {:xs false :ys false}
+      "xs|default:@ys|sort"        {:xs false}
+      "xs|default:@ys|default:@zs" {:ys false}
+      "xs|default-if-empty:@ys"    {:xs [] :ys false})
+    (testing "also when the filters are bypassed for missing values"
+      (binding [*filter-missing-values* false]
+        (is (= "12" (render "{% for x in xs|sort|default:@ys %}{{x}}{% endfor %}" {:xs false :ys [1 2]})))))
+    (testing "without a default it's an error, because it isn't a list"
+      (is (thrown? Exception (render "{% for x in xs %}{{x}}{% endfor %}" {:xs false})))))
+  (testing "the formatter for missing values"
+    (binding [*missing-value-formatter* (fn [tag _] (str "missing: " tag))]
+      (is (= "missing: {:tag-name :for, :args [:xs]}"
+             (render "{% for x in xs|sort %}{{x}}{% endfor %}" {})
+             (render "{% for x in xs|default:@ys|sort %}{{x}}{% endfor %}" {})))
+      (testing "isn't called when there's a default"
+        (is (= "12" (render "{% for x in xs|default:@ys %}{{x}}{% endfor %}" {:ys [1 2]})))
+        (is (= "" (render "{% for x in xs|default:@ys|first %}{{x}}{% endfor %}" {:ys []}))))
+      (testing "is called when the filters are bypassed for missing values"
+        (binding [*filter-missing-values* false]
+          (is (= "missing: {:tag-name :for, :args [:xs]}"
+                 (render "{% for x in xs|default:@ys %}{{x}}{% endfor %}" {:ys [1 2]})))))))
+  (testing "a list that's marked as safe"
+    (are [expected context-map]
+         (= expected
+            (render "{% for x in xs|safe|default:@ys %}{{x}}{% endfor %}" context-map)
+            (render "{% with zs=xs|safe %}{% for x in zs|default:@ys %}{{x}}{% endfor %}{% endwith %}" context-map)
+            (render "{% with zs=xs|safe %}{% for x in zs|sort-reversed|sort|default:@ys %}{{x}}{% endfor %}{% endwith %}" context-map))
+      "12" {:ys [1 2]}
+      "34" {:xs [3 4] :ys [1 2]}))
+  (testing "a filter that's skipped doesn't have to exist"
+    (is (= ["" "none"]
+           [(render "{% for x in xs|nope %}{{x}}{% endfor %}" {})
+            (render "{% for x in xs|nope %}{{x}}{% empty %}none{% endfor %}" {})])))
+  (testing "a filter that gets the wrong thing is still an error"
+    (is (thrown-with-msg? Exception #"'xs\|sort' and filter 'sort'"
+                          (render "{% for x in xs|sort %}{{x}}{% empty %}none{% endfor %}" {:xs 5})))))
+
 (deftest nested-for-test
   (is
     (= (fix-line-sep "<html>\n<body>\n<ul>\n\n\t<li>\n\t\n\ttest\n\t\n\t</li>\n\n\t<li>\n\t\n\ttest1\n\t\n\t</li>\n \n</ul>\n</body>\n</html>")
