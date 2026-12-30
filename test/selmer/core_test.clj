@@ -1173,10 +1173,16 @@
       "yes"   "{% ifunequal n 5 %}no{% else %}yes{% endifunequal %}"
       "yes"   "{% if not f %}yes{% endif %}"
       "5"     "{% firstof x n %}"
-      "[]"    "{% firstof x xs n %}"
       "false" "{{f}}"
       "false" "{{f|safe}}"
       "false" "{{\"foo\"|empty?}}"))
+  (testing "an empty list in a safe tag is the same as a missing value"
+    (are [expected template]
+         (= expected (render (str "{% safe %}" template "{% endsafe %}") {:xs [] :y "y"}))
+      "y"  "{% firstof xs y %}"
+      "no" "{% if xs > 5 %}yes{% else %}no{% endif %}"
+      "no" "{% if xs <= xs %}yes{% else %}no{% endif %}")
+    (is (= "y" (render "{% firstof xs|safe y %}" {:xs [] :y "y"}))))
   (testing "missing values and empty strings"
     (are [expected template] (= expected (render template {:xs []}))
       "yes" "{% if x = y %}yes{% endif %}"

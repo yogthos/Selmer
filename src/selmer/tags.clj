@@ -131,6 +131,12 @@
 (defn- text [x]
   (some-> x str))
 
+(defn- not-blank
+  "Returns nil for an empty string or list, and the value for anything else."
+  [x]
+  (when-not (or (= "" x) (and (coll? x) (empty? x)))
+    x))
+
 (defn- equal-values?
   "Checks if values are equal, or if they look the same. The ones in a template are
   strings, so that's how 5 is equal to \"5\"."
@@ -169,7 +175,7 @@
   ; This makes them cached.
   (let [args (mapv compile-value (remove nil? [context-key1 context-key2]))]
     (fn [context-map]
-      (let [values (map #(not-empty (text (% context-map))) args)]
+      (let [values (map #(text (not-blank (% context-map))) args)]
         ; a missing value isn't bigger or smaller than anything
         (when (every? some? values)
           (apply comparator values))))))
@@ -303,7 +309,7 @@
   (let [; false has to be left out before it's converted to the string "false"
         args (map #(compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x))) args)]
     (fn [context-map]
-      (or (some #(not-empty (str (% context-map))) args)
+      (or (some #(text (not-blank (% context-map))) args)
           ""))))
 
 (defn read-verbatim [rdr]
