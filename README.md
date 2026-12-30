@@ -423,7 +423,7 @@ Can add Integers and Doubles. If one of the parameters cannot be casted into one
 #### addslashes
 Nota bene, the slashes aren't actually in the input string, but they *are* going to be in the input. Just trying to write valid Clojure code.
 
-`(render "{{name|addslashes}}" {:name "\"Russian tea is best tea\""})` => `"\"Russian tea is best tea\""`
+`(render "{{name|addslashes|safe}}" {:name "\"Russian tea is best tea\""})` => `"\\\"Russian tea is best tea\\\""`
 
 #### block.super
 
@@ -436,7 +436,7 @@ Can be used inside a block to insert the content from the parent block in its pl
 `(render "{{name|capitalize}}" {:name "russian tea is best tea"})` => `"Russian tea is best tea"`
 
 #### center
-`(render "{{name|center:20}}" {:name "yogthos"})` => `"      yogthos     "`
+`(render "{{name|center:20}}" {:name "yogthos"})` => `"       yogthos      "`
 
 #### count
 `(render "{{name|count}}" {:name "Yogthos"})` => `"7"`
@@ -557,7 +557,6 @@ if you wish to render it unescaped use the `safe` filter:
 
 
 #### last
-`(render "{{sequence|last}}" {:sequence 12.34567})` => `7`
 `(render "{{sequence|last}}" {:sequence [1 2 3 4]})` => `4`
 
 #### length
@@ -585,7 +584,7 @@ like `linebreaks` but doesn't insert `<p>` tags. The input is escaped in the sam
 
 #### linenumbers
 Displays text with line numbers.
-`(render "{{foo|linenumbers}}" {:foo "foo\n\bar\nbaz"})` => `"1. foo\n2. bar\n3. baz"`
+`(render "{{foo|linenumbers}}" {:foo "foo\nbar\nbaz"})` => `"1. foo\n2. bar\n3. baz"`
 
 #### lower
 `(render "{{foo|lower}}" {:foo "FOOBaR"})` => `"foobar"`
@@ -686,7 +685,7 @@ same as sort-by, but in reverse order
 
 #### str
 Like the clojure function `str`. So you can do crazy stuff like:
-`(render "{{people|length-is:2|last|str|join:\"-\"}} lad{{people|pluralize:\"y\":\"ies\"}}" {:people [1 2]})` => `"t-r-u-e ladies"`
+`(render "{{people|length-is:2|str|join:\"-\"}} lad{{people|pluralize:\"y\":\"ies\"}}" {:people [1 2]})` => `"t-r-u-e ladies"`
 Without raising an exception.
 
 #### subs
@@ -727,8 +726,7 @@ values are neither Long nor Double.
 
 Replaces all occurrences of the first string with the second string.
 
-`(render "{{foo|replace:foo:bar}}" {:foo "foo test foo ..."})` =\> `"bar test
-bar ..."`
+`(render "{{foo|replace:foo:bar}}" {:foo "foo test foo ..."})` => `"bar test bar ..."`
 
 #### between?
 
@@ -1154,7 +1152,7 @@ prevents any tags inside from being parsed:
 #### with
 injects the specified keys into the context map:
 
-`(render "{% with total=business.employees|count %}{{ total }}{% endwith %}" {:business {:employees (range 5)}})` => `"5 employees"`
+`(render "{% with total=business.employees|count %}{{ total }} employees{% endwith %}" {:business {:employees (range 5)}})` => `"5 employees"`
 
 ### embed
 `embed` is a block that allows you to do lexical inheritance. It works like a scoped `extends` block, allowing you to override blocks of a reusable template.
