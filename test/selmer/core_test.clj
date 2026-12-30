@@ -422,6 +422,17 @@
           (render-file "templates/inheritance/include/precedence-parent.html"
                        {:x "callerX" :heading "H"}))))))
 
+(deftest include-with-similar-names
+  (are [expected args context-map]
+      (= expected (render-files {"main.txt" (str "{% include \"part.txt\" with " args " %}")
+                                 "part.txt" "{{a.b}} {{a_b}} {{a..b}}"}
+                                context-map))
+    "1 2 3" "a.b=1 a_b=2 a..b=3"            {}
+    "3 2 1" "a..b=1 a_b=2 a.b=3"            {}
+    "x y z" "a.b=x a_b=y a..b=z"            {:x "x" :y "y" :z "z"}
+    "X y "  "a.b=a.b|upper a_b=a.b"         {:a {:b "x"} :a_b "y"}
+    "c 2 3" "a.b=1 a_b=2 a..b=3"            {:a {:b "c"}}))
+
 (deftest nested-includes
   (testing "bindings made using built-in tag `with` should propagate down nested includes"
     (is

@@ -82,10 +82,10 @@
         (fn [id]
           ;; Namespace the temp binding under the `selmer` keyword namespace
           ;; (mirroring `compile-args-namespaced`) so it can't collide with—or
-          ;; throw on—a user-supplied `:selmer` context key. Dots are flattened
+          ;; throw on—a user-supplied `:selmer` context key. Dots are escaped
           ;; so the name resolves to a single namespaced keyword rather than a
           ;; nested accessor path.
-          (str "selmer/include-" (clojure.string/replace id "." "_")))
+          (str "selmer/include-" (clojure.string/replace id "." "..")))
 
         self-referential-include-binding?
         (fn [id value]
