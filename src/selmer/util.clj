@@ -337,9 +337,9 @@
           (recur items (read-char rdr) open?))))))
 
 (defn tokenize-tag-args [args]
-  (let [input (if (sequential? args)
-                (string/join " " args)
-                args)
+  (let [input (if (string? args)
+                args
+                (string/join " " args))
         rdr   (StringReader. input)
         buf   (StringBuilder.)]
      (loop [items []

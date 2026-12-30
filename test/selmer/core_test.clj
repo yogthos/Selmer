@@ -532,6 +532,14 @@
    (= "1+1=2"
       (render "{% with math.math=\"1+1=2\" %}{{ math.math }}{% endwith %}" {}))))
 
+(deftest with-args-test
+  (testing "names are the same as in a variable"
+    (is (= "1" (render "{% with foo.0=1 %}{{foo.0}}{% endwith %}" {})))
+    (is (= "16" (render "{% with foo.0=1 %}{{foo.0}}{{foo.1}}{% endwith %}" {:foo [5 6]})))
+    (is (= "12" (render "{% with foo..bar=1 foo..bar/baz=2 %}{{foo..bar}}{{foo..bar/baz}}{% endwith %}" {}))))
+  (testing "no args"
+    (is (= "foo" (render "{% with %}foo{% endwith %}" {})))))
+
 (deftest test-for
   (is
     (= " s  a "
@@ -614,6 +622,35 @@
       (render
         "{% for m in thing|sort-by:@sort-key %}{{m.name}}{% endfor %}"
         {:sort-key :name :thing [{:name "bar"} {:name "foo"} {:name "baz"}]}))))
+
+(deftest for-args-test
+  (add-filter! :split-on (fn [s separator]
+                           (clojure.string/split s (if (= "," separator) #"," #"\|"))))
+  (testing "delimiters in doublequotes"
+    (are [expected template] (= expected (render template {:x "a,b|c"}))
+      "[a][,][b]" "{% for y in \"a,b\" %}[{{y}}]{% endfor %}"
+      "[a][|][b]" "{% for y in \"a|b\" %}[{{y}}]{% endfor %}"
+      "[a][b|c]"  "{% for y in x|split-on:\",\" %}[{{y}}]{% endfor %}"
+      "[a,b][c]"  "{% for y in x|split-on:\"|\" %}[{{y}}]{% endfor %}"
+      "[c]"       "{% for y in x|split-on:\"|\"|drop:1 %}[{{y}}]{% endfor %}"))
+  (remove-filter! :split-on)
+  (testing "each filter gets the result of the one in front of it"
+    (are [template] (= "[2]" (render template {:xs [1 2 3], :foo {:xs [1 2 3]}, :foo.bar/xs [1 2 3]}))
+      "{% for x in xs|take:2|drop:1 %}[{{x}}]{% endfor %}"
+      "{% for x in foo.xs|take:2|drop:1 %}[{{x}}]{% endfor %}"
+      "{% for x in foo..bar/xs|take:2|drop:1 %}[{{x}}]{% endfor %}"))
+  (testing "names are separated by commas"
+    (are [template] (= "12;34;" (render template {:xs [[1 2] [3 4]]}))
+      "{% for a,b in xs %}{{a}}{{b}};{% endfor %}"
+      "{% for a, b in xs %}{{a}}{{b}};{% endfor %}"
+      "{% for a ,b in xs %}{{a}}{{b}};{% endfor %}"
+      "{% for a , b in xs %}{{a}}{{b}};{% endfor %}"))
+  (testing "a name without a value isn't looked up outside of the loop"
+    (is (= "12;3;;" (render "{% for a,b in xs %}{{a}}{{b}};{% endfor %}" {:xs [[1 2] [3] nil] :a "a" :b "b"}))))
+  (testing "items that are marked as safe"
+    (are [template] (= "[1][2]" (render template {:xs [1 2]}))
+      "{% for x in xs|safe %}[{{x}}]{% endfor %}"
+      "{% with ys=xs|safe %}{% for x in ys %}[{{x}}]{% endfor %}{% endwith %}")))
 
 (deftest nested-for-test
   (is
@@ -712,6 +749,16 @@
        (render "{% script \"/js/site.js\" %}" {}))))
 
 ;; Tests for namespaced keys (issue #325)
+(deftest script-args
+  (testing "delimiters in doublequotes"
+    (is (= "<script src=\"/a.js\" type=\"text/javascript; charset=utf-8\"></script>"
+           (render "{% script \"/a.js\" type=\"text/javascript; charset=utf-8\" %}" {})))
+    (is (= "<script async src=\"/a.js\" type=\"a=b\"></script>"
+           (render "{% script \"/a.js\" async = 1 type=t|default:\"a=b\" %}" {}))))
+  (testing "error for an arg without a value"
+    (is (thrown-with-msg? Exception #"invalid arguments passed to tag: \[\"async\"\]"
+                          (render "{% script \"/a.js\" async %}" {})))))
+
 (deftest script-namespaced-async
   (is
     (= "<script async src=\"/js/site.js\" type=\"application/javascript\"></script>"
@@ -845,7 +892,10 @@
        (render "{% sum foo \\1.1 %}" {:foo 1.1})))
   (is
     (= "3"
-       (render "{% sum \\1 \\2 %}" {}))))
+       (render "{% sum \\1 \\2 %}" {})))
+  (is
+    (= "6"
+       (render "{% sum foo bar.baz %}" {"foo" 3 "bar" {"baz" 3}})) "keys can be strings"))
 
 
 (deftest tag-info-test
@@ -1580,7 +1630,19 @@
 
 (deftest literals-test
   (testing "converts words to lower case"
-    (is (= "foobar" (render "{{\"FOObar\"|lower}}" {})))))
+    (is (= "foobar" (render "{{\"FOObar\"|lower}}" {}))))
+  (testing "numbers"
+    (are [expected template] (= expected (render template {}))
+      "5"       "{{5}}"
+      "5.5"     "{{5.5}}"
+      ".5"      "{{.5}}"
+      "-5"      "{{ -5 }}"
+      "6.5"     "{{5.5|add:1}}"
+      "-4"      "{{ -5|add:1 }}"
+      "1.5 -2"  "{% with x=1.5 y=-2 %}{{x}} {{y}}{% endwith %}"
+      "2.5"     "{% firstof x 2.5 %}"))
+  (testing "names with numbers in them"
+    (is (= "123" (render "{{5a}}{{a.5}}{{1/a}}" {:5a 1, :a {5 2}, :1/a 3})))))
 
 (deftest number-format-test
   (testing "formats the number with default locale"
@@ -1897,6 +1959,8 @@
       "{% ifequal x|default:@y \"foo\" %}{% endifequal %}"
       "{% with z=x|default:@y %}{{z}}{% endwith %}"
       "{% for z in x|sort-by:@y %}{{z}}{% endfor %}"
+      "{% for z in x|join:\",\"|default:@y %}{{z}}{% endfor %}"
+      "{% for a ,b in \"a,b\"|default:@x %}{{a}}{{b}}{{y}}{% endfor %}"
       "{% for z in x %}{{z|default:@y}}{{y|default:@z}}{% endfor %}"))
   (testing "attributes of the script tag"
     (is (= #{:x :y :z} (known-variables "{% script x async=y defer = z|not-empty %}"))))

@@ -35,7 +35,7 @@
   [x]
   (and (vector? x) (= :safe (first x))))
 
-(defn- unwrap-safe
+(defn unwrap-safe
   "Returns the value inside [:safe value], anything else is returned as is."
   [x]
   (if (safe-value? x) (second x) x))
@@ -137,7 +137,7 @@ result is marked as safe."
 (defn literal? [^String val]
   (or
     (and (.startsWith val "\"") (.endsWith val "\""))
-    (re-matches #"[0-9]+" val)))
+    (re-matches #"-?[0-9]*\.?[0-9]+" val)))
 
 (defn parse-literal [^String val]
   (if (.startsWith val "\"")
@@ -180,13 +180,6 @@ result is marked as safe."
        (mapcat (comp rest split-filter))
        (keep reference-path)))
 
-(defn- constant?
-  "True for the values that a tag doesn't look up in the context map, which are
-  strings, numbers, keywords like :foo, and the numbers of the sum tag like \\5."
-  [val]
-  (or (literal? val)
-      (re-matches #"-?[0-9]*\.?[0-9]+|[:\\].*" val)))
-
 (defn variable-paths
   "Returns the paths that a string like foo.bar|filter:@baz looks up in the
   context map, which are [:foo :bar] and [:baz]. The result is the same for
@@ -196,7 +189,8 @@ result is marked as safe."
     (mapcat (comp variable-paths :tag-value) (u/variable-tags s))
     (let [[val & filter-strs] (some-> s split-value)
           paths               (context-args filter-strs)]
-      (if (or (nil? val) (constant? val))
+      ;; a tag can also have keywords like :foo and numbers like \5
+      (if (or (nil? val) (literal? val) (re-matches #"[:\\].*" val))
         paths
         (cons (parse-accessor val) paths)))))
 

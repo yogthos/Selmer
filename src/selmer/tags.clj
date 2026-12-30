@@ -3,7 +3,8 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [arg-values literal? parse-literal safe-filter compile-filter-body get-accessor escape-html escape-html*]]
+    [selmer.filter-parser :refer [arg-values literal? parse-literal safe-filter compile-filter-body get-accessor escape-html escape-html*
+                                  split-value unwrap-safe]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
   (:import [selmer.node TextNode]))
@@ -17,13 +18,18 @@
     (assoc-in context-map (first ids) value)
     (reduce
       (fn [m [path value]] (assoc-in m path value))
-      context-map (map vector ids value))))
+      ;; there can be more names than values
+      context-map (map vector ids (concat value (repeat nil))))))
 
-(defn aggregate-args [args]
-  (->> args
-       (map #(.split ^String % ","))
-       (apply concat)
-       (split-with (partial not= "in"))))
+(defn aggregate-args
+  "Splits the args of a for tag into the names and what comes after them, which
+  is (\"in\" items)."
+  [args]
+  (let [[ids items] (split-with (partial not= "in") args)]
+    [(->> ids
+          (mapcat #(.split ^String % ","))
+          (remove empty?))
+     items]))
 
 (defn compile-filters [items filter-names]
   (map #(compile-filter-body (str items "|" %) false) filter-names))
@@ -42,11 +48,10 @@
         empty-content (get-in content [:empty :content])
         [ids [_ items]] (aggregate-args args)
         ids           (map parse-accessor ids)
-        [items & filter-names] (when items (.split ^String items "\\|"))
-        ;; prevent literals cascading through filters:
-        for-items     (cond->> items
-                        (literal? items)
-                        (str "for-"))
+        [items & filter-names] (when items (split-value items))
+        ;; Each filter looks up the result of the one in front of it. It has a name
+        ;; of its own, since the items can be a literal or a path like foo.bar.
+        for-items     "selmer/items"
         filters       (compile-filters for-items filter-names)
         item-keys     (parse-accessor items)]
     (fn [context-map]
@@ -59,7 +64,7 @@
           ;item was not in the context map and it didn't have an {% empty %} fallback
           (.append buf (*missing-value-formatter* {:tag-name :for :args item-keys} context-map))
           ;item was in context map, keep going
-          (let [items  (apply-filters unfiltered-items filters context-map for-items)
+          (let [items  (unwrap-safe (apply-filters unfiltered-items filters context-map for-items))
                 length (count items)]
             (if (and empty-content (empty? items))
               (.append buf (render empty-content context-map))
@@ -271,8 +276,7 @@
                                  (if (str/includes? val ".")
                                    (parse-double-value (subs val 1))
                                    (Integer/parseInt (subs val 1)))
-                                 (let [accessor (parse-accessor val)]
-                                   (get-in context-map accessor)))) args))]
+                                 (reduce get-accessor context-map (parse-accessor val)))) args))]
       ;; a single argument is returned by reduce as is, so it may not be a number
       (if (number? sum) sum (escape-html sum)))))
 
@@ -303,7 +307,7 @@
     (throw (ex-info (str "invalid arguments passed to 'with' tag: " args)
                     {:args args})))
   (for [[id value] (partition 2 args)]
-    [(map keyword (str/split id #"\.")) (compile-filter-body value false)]))
+    [(parse-accessor id) (compile-filter-body value false)]))
 
 (defn- compile-args-namespaced
   "Like compile-args but namespaces keys under selmer/ to avoid conflicts with user context."
@@ -364,8 +368,7 @@
   [[^String uri & args] _ _ _]
   (let [args
         (->> args
-             (mapcat #(.split ^String % "="))
-             (remove #{"="})
+             tokenize-tag-args
              (compile-args-namespaced))]
     (fn [context-map]
       (let [args
