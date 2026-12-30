@@ -116,8 +116,34 @@
          (throw (ex-info (str "Unrecognized operator in 'if' statement: " op)
                          {:args op}))))
 
-(defn- num? [v]
-  (and v (re-matches #"-?[0-9]*\.?[0-9]+" v)))
+(defn- num?
+  "Checks if a string is a number. Doubles can look like 1.0E7."
+  [v]
+  (and v (re-matches #"-?[0-9]*\.?[0-9]+|-?[0-9]+\.[0-9]+E-?[0-9]{1,3}" v)))
+
+(defn- compile-value
+  "Compiles an arg that's compared with something, so it's not escaped. It returns
+  nil for a missing value. If it's a filter that returns nil then it's an empty
+  string, the same as in the output."
+  [arg]
+  (compile-filter-body arg false #(if (nil? %) "" (unwrap-safe %))))
+
+(defn- text [x]
+  (some-> x str))
+
+(defn- equal-values?
+  "Checks if values are equal, or if they look the same. The ones in a template are
+  strings, so that's how 5 is equal to \"5\"."
+  [& values]
+  (or (apply = values)
+      (apply = (map text values))))
+
+(defn- equal-numbers?
+  "Checks if values are the same number, even if it's 2 and 2.0."
+  [x y]
+  (let [x (text x)
+        y (text y)]
+    (and (num? x) (num? y) (== (BigDecimal. ^String x) (BigDecimal. ^String y)))))
 
 (defn- parse-double-value [v]
   (java.lang.Double/parseDouble v))
@@ -137,20 +163,12 @@
 (defn numeric-expression-evaluation [[comparator context-key1 context-key2]]
   ; Parse the filter bodies first and close over them.
   ; This makes them cached.
-  (let [l (when context-key1 (compile-filter-body context-key1))
-        r (when context-key2 (compile-filter-body context-key2))]
+  (let [args (mapv compile-value (remove nil? [context-key1 context-key2]))]
     (fn [context-map]
-      (let [value1 (when context-key1 (not-empty (l context-map)))
-            value2 (when context-key2 (not-empty (r context-map)))]
-        (cond
-          (and value1 value2)
-          (comparator value1 value2)
-
-          value1
-          (comparator value1)
-
-          value2
-          (comparator value2))))))
+      (let [values (map #(not-empty (text (% context-map))) args)]
+        ; a missing value isn't bigger or smaller than anything
+        (when (every? some? values)
+          (apply comparator values))))))
 
 (defn if-any-all-fn [op params]
   ; op is either the function "some" or "any"
@@ -162,18 +180,12 @@
           filters))))
 
 (defn parse-eq-arg [^String arg-string]
-  (cond
-    (= \" (first arg-string))
-    (.substring arg-string 1 (dec (.length arg-string)))
-
-    (= \: (first arg-string))
+  (if (or (= \: (first arg-string)) (num? arg-string))
     arg-string
+    (compile-value arg-string)))
 
-    (num? arg-string)
-    arg-string
-
-    :else
-    (compile-filter-body arg-string)))
+(defn- lookup-eq-args [args context-map]
+  (map #(if (fn? %) (% context-map) %) args))
 
 (defn if-condition-fn
   "Compiles an if form into a function that takes a context-map, and returns true or false."
@@ -194,19 +206,12 @@
 
                   ; Do an equals comparison, for instance with a string comparison
                   (and (= 3 (count params)) (= (second params) "="))
-                  (let [[p1 _ p3] params]
+                  (let [[p1 _ p3] params
+                        args (mapv parse-eq-arg [p1 p3])]
                     (fn [context-map]
-                      (let [lookup-if-needed (fn [arg] (if (fn? arg)
-                                                         (arg context-map)
-                                                         arg))
-                            a                (lookup-if-needed (parse-eq-arg p1))
-                            b                (lookup-if-needed (parse-eq-arg p3))]
-                        (if (and (num? a) (num? b))
-                          ; Special case for when both are numbers -
-                          ; since we want 2 = 2.0 to be true and in clojure (= 2 2.0) => false
-                          (== (parse-double-value a)
-                              (parse-double-value b))
-                          (= a b)))))
+                      (let [values (lookup-eq-args args context-map)]
+                        (or (apply equal-values? values)
+                            (apply equal-numbers? values)))))
 
                   ; it has to be a numeric expression like 1 > 2
                   (= 3 (count params))
@@ -218,7 +223,7 @@
 
 (defn compare-tag [args comparator render success failure]
   (fn [context-map]
-    (let [condition (apply comparator (map #(if (fn? %) (% context-map) %) args))]
+    (let [condition (apply comparator (lookup-eq-args args context-map))]
       (render-if render context-map condition success failure))))
 
 (defn if-handler [params tag-content render rdr]
@@ -259,12 +264,12 @@
 (defn ifequal-handler [args tag-content render rdr]
   (let [{:keys [ifequal else]} (tag-content rdr :ifequal :else :endifequal)
         args (parse-eq-args args)]
-    (compare-tag args = render ifequal else)))
+    (compare-tag args equal-values? render ifequal else)))
 
 (defn ifunequal-handler [args tag-content render rdr]
   (let [{:keys [ifunequal else]} (tag-content rdr :ifunequal :else :endifunequal)
         args (parse-eq-args args)]
-    (compare-tag args not= render ifunequal else)))
+    (compare-tag args (complement equal-values?) render ifunequal else)))
 
 (defn block-handler [args tag-content render rdr]
   (let [content (get-in (tag-content rdr :block :endblock) [:block :content])]
@@ -291,10 +296,11 @@
       (render (filter (partial instance? selmer.node.TextNode) content) {}))))
 
 (defn first-of-handler [args _ _ _]
-  (let [args (map compile-filter-body args)]
+  (let [; false has to be left out before it's converted to the string "false"
+        args (map #(compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x))) args)]
     (fn [context-map]
-      (let [first-true (->> args (map #(% context-map)) (remove empty?) (drop-while false?) first)]
-        (or first-true "")))))
+      (or (some #(not-empty (str (% context-map))) args)
+          ""))))
 
 (defn read-verbatim [rdr]
   (first (read-until-tag rdr "endverbatim")))

@@ -40,6 +40,13 @@
   [x]
   (if (safe-value? x) (second x) x))
 
+(defn- safe-output
+  "Returns a value that shouldn't be escaped. If it's false then it's converted to a
+  string, because the renderer takes false for a missing value."
+  [x]
+  (let [x (unwrap-safe x)]
+    (if (false? x) "false" x)))
+
 (defn escape-html
   "Must have the form [:safe safe-string] to prevent escaping. Alternatively,
   you can call selmer.util/turn-off-escaping! to turn it off completely.
@@ -48,7 +55,7 @@
   will be converted to a string even if it is not escaped."
   [x]
   (if (safe-value? x)
-    (second x)
+    (safe-output x)
     (let [s (str x)]
       (escape-html* s))))
 
@@ -202,36 +209,40 @@ result is marked as safe."
  which is the default behavior.
 
  String and number literals come from the template, so they're only escaped
- when a filter is passed an argument from the context map."
+ when a filter is passed an argument from the context map.
+
+ The function f gets the result of the filters before it's escaped. It isn't
+ called for missing values."
   ([s] (compile-filter-body s true))
-  ([s escape?]
+  ([s escape?] (compile-filter-body s escape? identity))
+  ([s escape? f]
    (let [[val & filter-strs] (split-value s)
          accessor (parse-accessor val)
          filters  (map filter-str->fn filter-strs)]
      (if (literal? val)
        (let [escape-literal? (boolean (seq (context-args filter-strs)))]
          (fn [context-map]
-           (let [x (apply-filters
-                     (parse-literal val)
-                     s
-                     filter-strs
-                     filters
-                     context-map)]
+           (let [x (f (apply-filters
+                        (parse-literal val)
+                        s
+                        filter-strs
+                        filters
+                        context-map))]
              (cond
                (not escape?) x
                (and escape-literal? (not (safe-filter context-map))) (escape-html x)
-               :else (unwrap-safe x)))))
+               :else (safe-output x)))))
        (fn runtime-test [context-map]
          (let [val (reduce get-accessor context-map accessor)]
            (when (or (not (nil? val)) (and selmer.util/*filter-missing-values* (seq filters)))
-             (let [x (apply-filters
-                       val
-                       s
-                       filter-strs
-                       filters
-                       context-map)]
+             (let [x (f (apply-filters
+                          val
+                          s
+                          filter-strs
+                          filters
+                          context-map))]
                ;; Escape by default unless the last filter is 'safe' or safe-filter is set in the context-map
                (cond
                  (not escape?) x
-                 (safe-filter context-map) (unwrap-safe x)
+                 (safe-filter context-map) (safe-output x)
                  :else (escape-html x))))))))))

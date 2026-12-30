@@ -494,7 +494,17 @@
 
 
 (deftest test-firstof
-  (is (= "x" (render "{% firstof var1 var2 var3 %}" {:var2 "x" :var3 "not me"}))))
+  (is (= "x" (render "{% firstof var1 var2 var3 %}" {:var2 "x" :var3 "not me"})))
+  (testing "values that are false"
+    (is (= "x" (render "{% firstof var1 var2 var3 %}" {:var1 false :var2 "" :var3 "x"})))
+    (is (= "false" (render "{% firstof var1 \"false\" %}" {:var1 false})))
+    (is (= "" (render "{% firstof var1 var2 %}" {:var1 false}))))
+  (testing "escaping"
+    (is (= "&lt;b&gt;" (render "{% firstof var1 %}" {:var1 "<b>"})))
+    (is (= "<b>"
+           (render "{% firstof var1|safe %}" {:var1 "<b>"})
+           (render "{% safe %}{% firstof var1 %}{% endsafe %}" {:var1 "<b>"})
+           (render "{% firstof var1 \"<b>\" %}" {})))))
 
 
 (deftest test-verbatim
@@ -1129,6 +1139,73 @@
   (is (= (render "{% ifunequal foo :bar %}foo{% endifunequal %}"
                  {:foo :foo})
          "foo")))
+
+(deftest compare-values-test
+  (testing "values that are escaped in the output"
+    (are [template] (= "yes" (render template {:x "it's <b>" :y "it's <b>"}))
+      "{% if x = y %}yes{% endif %}"
+      "{% if x = \"it's <b>\" %}yes{% endif %}"
+      "{% if \"IT'S <B>\" = x|upper %}yes{% endif %}"
+      "{% if x|safe = y %}yes{% endif %}"
+      "{% ifequal x \"it's <b>\" y %}yes{% endifequal %}"
+      "{% ifunequal x \"it's <b>\" %}no{% else %}yes{% endifunequal %}"))
+  (testing "strings with filters"
+    (are [template] (= "yes" (render template {:x "FOO"}))
+      "{% if x = \"foo\"|upper %}yes{% endif %}"
+      "{% if \"FOO\"|default:\"bar\" = x %}yes{% endif %}"
+      "{% ifequal x \"foo\"|upper %}yes{% endifequal %}"))
+  (testing "a safe tag only has an effect on the output"
+    (are [expected template]
+         (= expected
+            (render template {:n 5 :s "5" :k :foo :f false :b "<b>" :xs []})
+            (render (str "{% safe %}" template "{% endsafe %}") {:n 5 :s "5" :k :foo :f false :b "<b>" :xs []}))
+      "yes"   "{% if n = 5 %}yes{% endif %}"
+      "yes"   "{% if n = 5.0 %}yes{% endif %}"
+      "yes"   "{% if n = s %}yes{% endif %}"
+      "yes"   "{% if n|safe = 5 %}yes{% endif %}"
+      "yes"   "{% if n > 4 %}yes{% endif %}"
+      "yes"   "{% if n|safe > 4 %}yes{% endif %}"
+      "yes"   "{% if n <= s %}yes{% endif %}"
+      "yes"   "{% if k = :foo %}yes{% endif %}"
+      "yes"   "{% if f = \"false\" %}yes{% endif %}"
+      "yes"   "{% ifequal n 5 %}yes{% endifequal %}"
+      "yes"   "{% ifequal k :foo %}yes{% endifequal %}"
+      "yes"   "{% ifunequal n 5 %}no{% else %}yes{% endifunequal %}"
+      "yes"   "{% if not f %}yes{% endif %}"
+      "5"     "{% firstof x n %}"
+      "[]"    "{% firstof x xs n %}"
+      "false" "{{f}}"
+      "false" "{{f|safe}}"
+      "false" "{{\"foo\"|empty?}}"))
+  (testing "missing values and empty strings"
+    (are [expected template] (= expected (render template {:xs []}))
+      "yes" "{% if x = y %}yes{% endif %}"
+      "yes" "{% if x = y|safe %}yes{% endif %}"
+      "yes" "{% ifequal x|safe y %}yes{% endifequal %}"
+      "no"  "{% if x = \"\" %}yes{% else %}no{% endif %}"
+      "no"  "{% if x|safe = \"\" %}yes{% else %}no{% endif %}"
+      "yes" "{% if xs|first = \"\" %}yes{% endif %}"
+      "no"  "{% if x > 0 %}yes{% else %}no{% endif %}"
+      "no"  "{% if xs|first > 0 %}yes{% else %}no{% endif %}")
+    (are [context-map] (= "no" (render "{% if x > y %}yes{% else %}no{% endif %}" context-map))
+      {}
+      {:x 1}
+      {:y 1}
+      {:x 1 :y ""}))
+  (testing "numbers"
+    (are [expected x y] (= expected (render "{% if x = y %}yes{% else %}no{% endif %}" {:x x :y y}))
+      "yes" 2 2.0
+      "yes" 0.5 ".5"
+      "yes" 10000000 1.0E7
+      "yes" 0.00001 1.0E-5
+      "no"  "1E2" "100"
+      "no"  9007199254740993 9007199254740992
+      "no"  "9007199254740993" 9007199254740992)
+    (is (= "no" (render "{% if x = 9007199254740993 %}yes{% else %}no{% endif %}" {:x 9007199254740992})))
+    (is (= "yes" (render "{% if x > 1.0E-5 %}yes{% else %}no{% endif %}" {:x 1}))))
+  (testing "collections"
+    (is (= "yes" (render "{% ifequal x y %}yes{% endifequal %}" {:x [1 2] :y '(1 2)})))
+    (is (= "no" (render "{% ifequal x y %}yes{% else %}no{% endifequal %}" {:x [1 2] :y [2 1]})))))
 
 (deftest safe-tag
   (is (= (render "{% safe %} {% if bar %}{% for i in y %} {{foo|upper}} {% endfor %}{%endif%} {% endsafe %}"
