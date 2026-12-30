@@ -3,7 +3,8 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body compile-items get-accessor assoc-accessor
+    [selmer.accessor :refer [assoc-accessor get-accessor]]
+    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body compile-items
                                   escape-html escape-html* split-value unwrap-safe]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
