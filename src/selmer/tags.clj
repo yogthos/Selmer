@@ -147,38 +147,53 @@
   (or (apply = values)
       (apply = (map text values))))
 
+(defn- number-text
+  "Same as text, except that 1/2 is 0.5, since a ratio can't be parsed."
+  [x]
+  (text (if (ratio? x) (double x) x)))
+
+(defn- exact-number
+  "Returns the number for a value or its text without rounding it, or nil if it doesn't
+  look like a number."
+  [x]
+  (if (decimal? x)
+    x
+    (let [s (number-text x)]
+      ;; it takes a long time to parse a string with thousands of digits
+      (when (and (< (count s) 200) (num? s))
+        (BigDecimal. ^String s)))))
+
 (defn- equal-numbers?
   "Checks if values are the same number, even if it's 2 and 2.0."
   [x y]
-  (let [x (text x)
-        y (text y)]
-    ;; it takes a long time to parse a string with thousands of digits
-    (and (< (+ (count x) (count y)) 200)
-         (num? x)
-         (num? y)
-         (== (BigDecimal. ^String x) (BigDecimal. ^String y)))))
+  (let [x (exact-number x)
+        y (exact-number y)]
+    (and x y (== x y))))
 
 (defn- parse-double-value [v]
   (java.lang.Double/parseDouble v))
+
+(defn- parse-number-value [v]
+  (or (exact-number v) (parse-double-value v)))
 
 (defn parse-numeric-params [p1 op p2]
   (let [comparator (match-comparator op)]
     (cond
       (and (not (num? p1)) (not (num? p2)))
-      [#(comparator (parse-double-value %1) (parse-double-value %2)) p1 p2]
+      [#(comparator (parse-number-value %1) (parse-number-value %2)) p1 p2]
 
       (num? p1)
-      [#(comparator (parse-double-value p1) (parse-double-value %)) nil p2]
+      [#(comparator (parse-number-value p1) (parse-number-value %)) nil p2]
 
       (num? p2)
-      [#(comparator (parse-double-value %) (parse-double-value p2)) p1 nil])))
+      [#(comparator (parse-number-value %) (parse-number-value p2)) p1 nil])))
 
 (defn numeric-expression-evaluation [[comparator context-key1 context-key2]]
   ; Parse the filter bodies first and close over them.
   ; This makes them cached.
   (let [args (mapv compile-value (remove nil? [context-key1 context-key2]))]
     (fn [context-map]
-      (let [values (map #(text (not-blank (% context-map))) args)]
+      (let [values (map #(number-text (not-blank (% context-map))) args)]
         ; a missing value isn't bigger or smaller than anything
         (when (every? some? values)
           (apply comparator values))))))
@@ -294,7 +309,7 @@
                                (if (= \\ (first val))
                                  (if (str/includes? val ".")
                                    (parse-double-value (subs val 1))
-                                   (Integer/parseInt (subs val 1)))
+                                   (Long/parseLong (subs val 1)))
                                  (reduce get-accessor context-map (parse-accessor val)))) args))]
       ;; a single argument is returned by reduce as is, so it may not be a number
       (if (number? sum) sum (escape-html sum)))))

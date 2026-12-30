@@ -989,7 +989,10 @@
        (render "{% sum \\1 \\2 %}" {})))
   (is
     (= "6"
-       (render "{% sum foo bar.baz %}" {"foo" 3 "bar" {"baz" 3}})) "keys can be strings"))
+       (render "{% sum foo bar.baz %}" {"foo" 3 "bar" {"baz" 3}})) "keys can be strings")
+  (is
+    (= "3000000001"
+       (render "{% sum foo \\3000000000 %}" {:foo 1})) "the number doesn't have to fit into an int"))
 
 
 (deftest tag-info-test
@@ -1285,6 +1288,47 @@
       "no"  "9007199254740993" 9007199254740992)
     (is (= "no" (render "{% if x = 9007199254740993 %}yes{% else %}no{% endif %}" {:x 9007199254740992})))
     (is (= "yes" (render "{% if x > 1.0E-5 %}yes{% else %}no{% endif %}" {:x 1}))))
+  (testing "decimals and ratios"
+    (are [expected x y] (= expected (render "{% if x = y %}yes{% else %}no{% endif %}" {:x x :y y}))
+      "yes" 1E+2M 100
+      "yes" 1E+2M "100"
+      "yes" 0.0000001M "0.0000001"
+      "no"  1E+2M 101
+      "no"  "1E+2" 100
+      "yes" 1/2 0.5
+      "yes" 1/2 "0.50"
+      "yes" 1/3 1/3
+      "yes" 1/2 "1/2"
+      "no"  1/2 1)
+    (is (= "yes" (render "{% if x = 0.5 %}yes{% else %}no{% endif %}" {:x 1/2}))))
+  (testing "bigger and smaller numbers"
+    (are [expected x op y]
+         (= expected
+            (render (str "{% if x " op " y %}yes{% else %}no{% endif %}") {:x x :y y}))
+      "yes" 9007199254740993 ">" 9007199254740992
+      "yes" "9007199254740992" "<" "9007199254740993"
+      "no"  9007199254740992 ">=" 9007199254740993
+      "no"  9007199254740993 "<=" 9007199254740992
+      "yes" 9007199254740993 ">=" 9007199254740993
+      "yes" 9007199254740993 "<=" 9007199254740993
+      "yes" 1/2 ">" 1/3
+      "no"  1/2 "<" 0.5
+      "yes" 1/2 "<=" 0.5
+      "yes" 1E+2M ">" 99.5
+      "yes" 1 "<" Double/POSITIVE_INFINITY
+      "yes" Double/NEGATIVE_INFINITY "<" "-5"
+      "no"  1 "<" Double/NaN
+      "yes" " 6 " ">" 5
+      "yes" "+6" ">" 5
+      "yes" "1e3" ">" 999)
+    (are [expected s] (= expected (render (str "{% if " s " %}yes{% else %}no{% endif %}")
+                                          {:x 9007199254740993 :half 1/2}))
+      "yes" "x > 9007199254740992"
+      "yes" "9007199254740992 < x"
+      "no"  "x <= 9007199254740992"
+      "yes" "half > 0.3"
+      "yes" "0.3 < half")
+    (is (thrown? NumberFormatException (render "{% if x > 5 %}yes{% endif %}" {:x "foo"}))))
   (testing "long strings of digits don't take a long time"
     (let [digits (apply str (repeat 1000000 "7"))]
       (are [expected x y]
