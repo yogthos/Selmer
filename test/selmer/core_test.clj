@@ -819,6 +819,33 @@
       "xs|default:@ys"             {:ys []}
       "xs|default-if-empty:@ys"    {:xs []}
       "xs|first"                   {:xs []}))
+  (testing "false is the same as a missing list when there's a default"
+    (are [expected items context-map]
+         (= expected
+            (render (str "{% for x in " items " %}{{x}}{% endfor %}") context-map)
+            (render (str "{% for x in " items " %}{{x}}{% empty %}none{% endfor %}") context-map))
+      "12" "xs|default:@ys"             {:xs false :ys [1 2]}
+      "ab" "xs|default:\"ab\""          {:xs false}
+      "12" "xs|default-if-empty:@ys"    {:xs false :ys [1 2]}
+      "12" "xs|safe|default:@ys"        {:xs false :ys [1 2]}
+      "21" "xs|sort|default:@ys"        {:xs false :ys [2 1]}
+      "12" "xs|default:@ys|default:@zs" {:xs false :zs [1 2]}
+      "12" "xs|default:@ys|default:@zs" {:ys false :zs [1 2]})
+    (are [items context-map]
+         (= ["" "none"]
+            [(render (str "{% for x in " items " %}{{x}}{% endfor %}") context-map)
+             (render (str "{% for x in " items " %}{{x}}{% empty %}none{% endfor %}") context-map)])
+      "xs|default:@ys"             {:xs false}
+      "xs|default:@ys"             {:ys false}
+      "xs|default:@ys"             {:xs false :ys false}
+      "xs|default:@ys|sort"        {:xs false}
+      "xs|default:@ys|default:@zs" {:ys false}
+      "xs|default-if-empty:@ys"    {:xs [] :ys false})
+    (testing "also when the filters are bypassed for missing values"
+      (binding [*filter-missing-values* false]
+        (is (= "12" (render "{% for x in xs|sort|default:@ys %}{{x}}{% endfor %}" {:xs false :ys [1 2]})))))
+    (testing "without a default it's an error, because it isn't a list"
+      (is (thrown? Exception (render "{% for x in xs %}{{x}}{% endfor %}" {:xs false})))))
   (testing "the formatter for missing values"
     (binding [*missing-value-formatter* (fn [tag _] (str "missing: " tag))]
       (is (= "missing: {:tag-name :for, :args [:xs]}"

@@ -284,12 +284,13 @@ result is marked as safe."
 
 (defn- default-check
   "Returns a fn that checks if there's a value for a filter like default:@foo in the
-  context map, or nil if the filter isn't a default."
+  context map, or nil if the filter isn't a default. It has to be a list, so false is
+  the same as nil."
   [filter-str]
   (let [[filter-name arg] (split-filter filter-str)]
     (when (#{"default" "default-if-empty"} filter-name)
       (if-let [path (reference-path arg)]
-        #(some? (reduce get-accessor % path))
+        #(boolean (reduce get-accessor % path))
         (constantly true)))))
 
 (defn- unwrap-list
@@ -304,23 +305,27 @@ result is marked as safe."
 
   Most filters need a list. If it's missing then they're skipped up to the first default
   or default-if-empty. A default like default:@bar is skipped when bar is missing as
-  well, because it would be the text @bar."
+  well, because it would be the text @bar. With a default, false is the same as a missing
+  list."
   [s]
   (let [[val & filter-strs] (split-value s)
-        lookup  (compile-filter-body val false)
-        filters (mapv (fn [filter-str]
-                        {:text       filter-str
-                         :lookup     (compile-filter filter-str)
-                         :has-value? (default-check filter-str)})
-                      filter-strs)]
+        lookup   (compile-filter-body val false)
+        filters  (mapv (fn [filter-str]
+                         {:text       filter-str
+                          :lookup     (compile-filter filter-str)
+                          :has-value? (default-check filter-str)})
+                       filter-strs)
+        default? (some :has-value? filters)]
     (fn [context-map]
-      (let [items   (lookup context-map)
+      (let [value   (lookup context-map)
+            unset?  (and default? (false? (unwrap-list value)))
+            items   (when-not unset? value)
             filters (remove (fn [{:keys [has-value?]}]
                               (and has-value? (not (has-value? context-map))))
                             filters)
             filters (cond
-                      (some? (unwrap-list items)) filters
-                      u/*filter-missing-values*   (drop-while (complement :has-value?) filters))]
+                      (some? (unwrap-list items))           filters
+                      (or unset? u/*filter-missing-values*) (drop-while (complement :has-value?) filters))]
         (if (empty? filters)
           (unwrap-list items)
           (let [items (unwrap-list (apply-filters items s (map :text filters) (map :lookup filters) context-map))]
