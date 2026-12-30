@@ -2200,6 +2200,8 @@
       "b2 c3 a1 " "{% for k,v in m %}{{k}}{{v}} {% endfor %}"
       "b2 c3 a1 " "{% for e in m %}{{e.0}}{{e.1}} {% endfor %}"
       "b2 c3 a1 " "{% for k,v,z in m %}{{k}}{{v}}{{z}} {% endfor %}"
+      "a1 b2 c3 " "{% for k,v in m|sort %}{{k}}{{v}} {% endfor %}"
+      "c3 b2 a1 " "{% for k,v in m|sort-reversed %}{{k}}{{v}} {% endfor %}"
       "a1 b2 c3 " "{% for k,v in m|sort-by:0 %}{{k}}{{v}} {% endfor %}"
       "c3 b2 "    "{% for k,v in m|sort-by-reversed:1|take:2 %}{{k}}{{v}} {% endfor %}"
       "b c "      "{% for k,v in m %}{% if forloop.previous %}{{forloop.previous.k}} {% endif %}{% endfor %}"

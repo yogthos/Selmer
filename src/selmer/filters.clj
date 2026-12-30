@@ -4,7 +4,7 @@ The first argument to the fn is always the value obtained from the context
 map. The rest of the arguments are optional and are always strings."
   (:require
     [clojure.string :as s]
-    [selmer.accessor :refer [get-accessor]]
+    [selmer.accessor :refer [entry->vector get-accessor]]
     [selmer.util :as u])
   (:import
     java.util.Locale
@@ -126,6 +126,13 @@ map. The rest of the arguments are optional and are always strings."
   (when-not (number? x)
     (throw (ex-info (or msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a number."))
                     {:arg x}))))
+
+(defn- sortable
+  "The entries of a Java map can't be compared."
+  [coll]
+  (if (and (instance? java.util.Map coll) (not (map? coll)))
+    (map entry->vector coll)
+    coll))
 
 (defn- sort-key
   "Returns a function that gets the value to sort an item by. The name can be written like in
@@ -500,7 +507,7 @@ map. The rest of the arguments are optional and are always strings."
             :sort
             (fn [coll]
               (throw-when-expecting-seqable coll)
-              (sort coll))
+              (sort (sortable coll)))
 
             ;;; Sort by the value for a name like foo or foo.bar
             :sort-by
@@ -516,7 +523,7 @@ map. The rest of the arguments are optional and are always strings."
             :sort-reversed
             (fn [coll]
               (throw-when-expecting-seqable coll)
-              (sort (comp - compare) coll))
+              (sort (comp - compare) (sortable coll)))
 
             :between?
             (fn [val x y]
