@@ -250,6 +250,8 @@ Note that if you're using namespaced keys, such as `:foo.bar/baz`, then you will
 (parser/render "{{foo..bar/baz}}" {:foo.bar/baz "hello"})
 ```
 
+It's the same everywhere a variable can be used, for example in a tag, in the name of a loop variable, or in an argument like `@foo..bar/baz`.
+
 ## Error Handling
 
 Selmer will attempt to validate your templates by default, if you wish to disable validation for any reason it can be done by
@@ -1037,6 +1039,10 @@ Render the body one time for each element in the list. Each render will introduc
 you can iterate over nested data structures, eg:
 
 `{% for item in items %} <tr><td>{{item.name}}</td><td>{{item.age}}</td></tr> {% endfor %}`
+
+a list inside of an item can have its own loop, and the dots in namespaced keys have to be escaped here too:
+
+`(render "{% for order in orders %}{{order.my..app/id}}:{% for line in order.my..app/lines %} {{line.name}}{% endfor %}{% endfor %}" {:orders [{:my.app/id 7 :my.app/lines [{:name "tea"} {:name "milk"}]}]})` => `"7: tea milk"`
 
 array elements can be destructured in for loops:
 
