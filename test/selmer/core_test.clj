@@ -650,7 +650,15 @@
   (testing "items that are marked as safe"
     (are [template] (= "[1][2]" (render template {:xs [1 2]}))
       "{% for x in xs|safe %}[{{x}}]{% endfor %}"
-      "{% with ys=xs|safe %}{% for x in ys %}[{{x}}]{% endfor %}{% endwith %}")))
+      "{% with ys=xs|safe %}{% for x in ys %}[{{x}}]{% endfor %}{% endwith %}"))
+  (testing "a list that only looks like something that is marked as safe"
+    (are [expected xs]
+         (= expected
+            (render "{% for x in xs %}[{{x}}]{% endfor %}" {:xs xs})
+            (render "{% for x in ys|default:@xs %}[{{x}}]{% endfor %}" {:xs xs :ys false}))
+      "[:safe][:draft]" [:safe :draft]
+      "[:safe][draft]"  [:safe "draft"]
+      "[:safe][[1 2]]"  [:safe [1 2]])))
 
 (deftest nested-for-test
   (is

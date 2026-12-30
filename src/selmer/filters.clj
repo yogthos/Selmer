@@ -453,7 +453,8 @@ map. The rest of the arguments are optional and are always strings."
 
             ;;; Do not escape html
             :safe
-            (fn [s] [:safe s])
+            ;; the metadata tells it apart from a list that happens to be [:safe s]
+            (fn [s] (with-meta [:safe s] {:selmer/safe true}))
 
             :urlescape
             (fn [s] (java.net.URLEncoder/encode s))

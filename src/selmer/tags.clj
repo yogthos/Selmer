@@ -64,7 +64,8 @@
           ;item was not in the context map and it didn't have an {% empty %} fallback
           (.append buf (*missing-value-formatter* {:tag-name :for :args item-keys} context-map))
           ;item was in context map, keep going
-          (let [items  (unwrap-safe (apply-filters unfiltered-items filters context-map for-items))
+          (let [items  (apply-filters unfiltered-items filters context-map for-items)
+                items  (if (:selmer/safe (meta items)) (unwrap-safe items) items)
                 length (count items)]
             (if (and empty-content (empty? items))
               (.append buf (render empty-content context-map))
