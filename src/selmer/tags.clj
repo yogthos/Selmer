@@ -43,7 +43,14 @@
                 (name items) value)))
     item filters))
 
+(defn- invalid-args [tag-name args]
+  (ex-info (str "invalid arguments passed to '" tag-name "' tag: " (vec args))
+           {:args args}))
+
 (defn for-handler [args tag-content render rdr]
+  ;; there has to be something after the "in"
+  (when-not (some #{"in"} (butlast args))
+    (throw (invalid-args "for" args)))
   (let [content       (tag-content rdr :for :empty :endfor)
         for-content   (get-in content [:for :content])
         empty-content (get-in content [:empty :content])
@@ -244,7 +251,10 @@
                   ; it has to be a numeric expression like 1 > 2
                   (= 3 (count params))
                   (let [[p1 p2 p3] params]
-                    (numeric-expression-evaluation (parse-numeric-params p1 p2 p3))))]
+                    (numeric-expression-evaluation (parse-numeric-params p1 p2 p3)))
+
+                  :else
+                  (throw (invalid-args "if" (if negate (cons "not" params) params))))]
     (if negate
       (fn if-cond-fn-negated [context-map] (not (if-result (eval-fn context-map))))
       (fn if-cond-fn [context-map] (if-result (eval-fn context-map))))))
@@ -339,8 +349,7 @@
 
 (defn compile-args [args]
   (when-not (even? (count args))
-    (throw (ex-info (str "invalid arguments passed to 'with' tag: " args)
-                    {:args args})))
+    (throw (invalid-args "with" args)))
   (vec (for [[id value] (partition 2 args)]
          [(parse-accessor id) (compile-later compile-filter-body value false)])))
 

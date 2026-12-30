@@ -56,6 +56,15 @@
         "{% if x != 5 %}a{% else %}b{% endif %}"
         "{% if not x != 5 %}a{% else %}b{% endif %}"
         "{% if y %}a{% elif x != 5 %}b{% else %}c{% endif %}"))
+    (testing "args that aren't a condition"
+      (are [args s] (= (repeat 2 [:error (str "invalid arguments passed to 'if' tag: " args)])
+                       (render-twice s {:x 1 :y 2}))
+        []                              "{% if %}a{% endif %}"
+        ["not"]                         "{% if not %}a{% endif %}"
+        ["x" "y"]                       "{% if x y %}a{% endif %}"
+        ["not" "x" "y"]                 "{% if not x y %}a{% endif %}"
+        ["x" "=" "1" "and" "y" "=" "2"] "{% if x = 1 and y = 2 %}a{% endif %}"
+        ["x" "or" "y" "or" "z"]         "{% if z %}a{% elif x or y or z %}b{% endif %}"))
     (testing "a filter without a value"
       (are [s] (every? vector? (render-twice s {:x 4}))
         "{% if | %}a{% endif %}"
@@ -84,6 +93,26 @@
       (is (= {:filter-name "nope"}
              (try (render "{{x|nope}}" {:x 1})
                   (catch Exception e (ex-data e))))))))
+
+(deftest for-tag-without-items
+  (are [args s] (= (str "invalid arguments passed to 'for' tag: " args)
+                   (try (render s {:xs [1]})
+                        (catch Exception e (.getMessage e))))
+    []              "{% for %}a{% endfor %}"
+    ["x"]           "{% for x %}a{% endfor %}"
+    ["x" "in"]      "{% for x in %}a{% endfor %}"
+    ["x" "xs"]      "{% for x xs %}a{% endfor %}"
+    ["x" "of" "xs"] "{% for x of xs %}a{% endfor %}"))
+
+(deftest variable-tag-without-a-variable
+  (are [s] (thrown-with-msg? Exception #"No variable supplied for the tag \{\{\}\}" (render s {}))
+    "{{}}"
+    "{{ }}"
+    "<b style={{}}>"
+    "{% if x %}{{\n}}{% endif %}")
+  (testing "in a file"
+    (is (thrown-with-msg? Exception #"No variable supplied for the tag \{\{\}\} on line 2 for template"
+                          (render-files {"main.txt" "a\n{{}}"} {})))))
 
 (deftest custom-handler-test
   (let [handler (tag-handler

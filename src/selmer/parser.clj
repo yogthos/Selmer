@@ -188,7 +188,9 @@
 
 (defn filter-tag
   " Compile-time parser of var tag filters. "
-  [{:keys [tag-value]}]
+  [{:keys [tag-value] :as tag}]
+  (when (empty? tag-value)
+    (validation-error "No variable supplied for the tag" tag nil nil))
   (compile-filter-body tag-value))
 
 ;; Generally either a filter tag, if tag, ifequal,
