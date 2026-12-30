@@ -1340,6 +1340,13 @@
   (is (= "3"
          (render "{{foo|round}}" {:foo 3.33333}))))
 
+(deftest filter-last
+  (is (= "4" (render "{{x|last}}" {:x [1 2 3 4]})))
+  (is (= "4" (render "{{x|last}}" {:x '(1 2 3 4)})))
+  (is (= "" (render "{{x|last}}" {:x []})))
+  (is (= "" (render "{{x|last}}" {:x '()})))
+  (is (= "none" (render "{{x|drop:2|last|default:none}}" {:x [1 2]}))))
+
 (deftest filter-drop-last
   (is (= "[:dog :cat :bird :bird]"
          (render "{{seq-of-some-sort|drop-last:4}}" {:seq-of-some-sort [:dog :cat :bird :bird :bird :is :the :word]}))))
