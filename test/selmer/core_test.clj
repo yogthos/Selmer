@@ -2143,6 +2143,18 @@
     "163"    "{{digits|replace:2:@width}}"
     "yes"    "{% if xs|length-is:@n %}yes{% endif %}"))
 
+(deftest filters-with-lazy-lists
+  (testing "only the items that are needed are realized"
+    (are [expected s] (= expected (render s {:xs (concat [3 1 2] (lazy-seq (throw (Exception. "not needed"))))}))
+      "[3 1]" "{{xs|take:2}}"
+      "3-1"   "{{xs|take:2|join:-}}"
+      "31"    "{% for x in xs|take:2 %}{{x}}{% endfor %}"
+      "3"     "{{xs|first}}"))
+  (testing "the error for the wrong type has the value"
+    (are [msg s] (thrown-with-msg? Exception msg (render s {:x 5 :y "abc"}))
+      #"Expected '5' to be a collection of some sort" "{{x|first}}"
+      #"Expected 'abc' to be a number"                "{{y|double-format}}")))
+
 (deftest filter-get-tests
   (is (= "bar"
          (render "{{data|get:\"foo\"}}" {:data {"foo" "bar" "baz" "quux"}})))

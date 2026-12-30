@@ -108,23 +108,23 @@ map. The rest of the arguments are optional and are always strings."
 (defn throw-when-expecting-seqable
   "Throws an exception with the given msg when (seq x) will fail (excluding nil)"
   [x & [msg]]
-  (let [is-seqable  (and (not (nil? x))
-                         (or (seq? x)
-                             (instance? clojure.lang.Seqable x)
-                             (string? x)
-                             (instance? Iterable x)
-                             (-> ^Object x .getClass .isArray)
-                             (instance? java.util.Map x)))
-        ^String msg (if msg msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a collection of some sort."))]
-    (when-not is-seqable
-      (throw (ex-info msg {:arg x})))))
+  (when-not (and (not (nil? x))
+                 (or (seq? x)
+                     (instance? clojure.lang.Seqable x)
+                     (string? x)
+                     (instance? Iterable x)
+                     (-> ^Object x .getClass .isArray)
+                     (instance? java.util.Map x)))
+    ;; only make the text here, a list can be very long and a lazy one can even be endless
+    (throw (ex-info (or msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a collection of some sort."))
+                    {:arg x}))))
 
 ;;; Similar to the above only with numbers
 (defn throw-when-expecting-number
   [x & [msg]]
-  (let [^String msg (if msg msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a number."))]
-    (when-not (number? x)
-      (throw (ex-info msg {:arg x})))))
+  (when-not (number? x)
+    (throw (ex-info (or msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a number."))
+                    {:arg x}))))
 
 (defn- adds-html
   "Marks a filter that adds HTML to its input. The value and the arguments are
