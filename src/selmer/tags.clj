@@ -3,8 +3,8 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body get-accessor escape-html escape-html*
-                                  split-value unwrap-safe]]
+    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body compile-items get-accessor escape-html
+                                  escape-html* split-value unwrap-safe]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
   (:import [selmer.node TextNode]))
@@ -49,18 +49,16 @@
         empty-content (get-in content [:empty :content])
         [ids [_ items]] (aggregate-args args)
         ids           (mapv parse-accessor ids)
-        path          (first (split-value items))
-        unfiltered    (compile-filter-body path false)
-        filtered      (compile-filter-body items false)]
+        path          (parse-accessor (first (split-value items)))
+        lookup-items  (compile-items items)]
     (fn [context-map]
-      (let [buf (StringBuilder.)]
-        (if (and (not empty-content) (nil? (unfiltered context-map)))
-          ;item was not in the context map and it didn't have an {% empty %} fallback
-          (.append buf (*missing-value-formatter* {:tag-name :for :args (parse-accessor path)} context-map))
+      (let [buf   (StringBuilder.)
+            items (lookup-items context-map)]
+        (if (and (not empty-content) (nil? items))
+          ;item was not in the context map and it didn't have a default or an {% empty %} fallback
+          (.append buf (*missing-value-formatter* {:tag-name :for :args path} context-map))
           ;item was in context map, keep going
-          (let [items  (filtered context-map)
-                items  (if (:selmer/safe (meta items)) (unwrap-safe items) items)
-                length (count items)]
+          (let [length (count items)]
             (if (and empty-content (empty? items))
               (.append buf (render empty-content context-map))
               (let [item-mappings (map #(create-value-mappings context-map ids %) items)]
