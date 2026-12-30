@@ -1909,6 +1909,9 @@
     "2"      "{{digits|get-digit:@n}}"
     " Sean " "{{name|center:@width}}"
     "(2 3 4 5)" "{{width|range:@n}}"
+    "13"     "{{digits|remove:@n}}"
+    "1n3"    "{{digits|replace:@n:n}}"
+    "163"    "{{digits|replace:2:@width}}"
     "yes"    "{% if xs|length-is:@n %}yes{% endif %}"))
 
 (deftest filter-get-tests

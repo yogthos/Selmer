@@ -89,6 +89,12 @@ map. The rest of the arguments are optional and are always strings."
         (catch NumberFormatException _
           (Double/parseDouble value))))))
 
+(defn- ->text
+  "Converts an argument of a filter that has to be text. One from the context map can be a
+  number, but a filter like replace also takes a pattern."
+  [x]
+  (if (number? x) (str x) x))
+
 (defn- ->long
   "Converts an argument of a filter. It's a string when it's written in the template, but
   one from the context map can be a number already."
@@ -430,7 +436,7 @@ map. The rest of the arguments are optional and are always strings."
             :remove
             (fn [s to-remove]
               (let [s         (str s)
-                    to-remove (set to-remove)]
+                    to-remove (set (->text to-remove))]
                 (apply str (remove to-remove s))))
 
             ;;; Use like the following:
@@ -508,7 +514,7 @@ map. The rest of the arguments are optional and are always strings."
 
             :replace
             (fn [s s-search s-replace]
-              (clojure.string/replace ^String s ^String s-search ^String s-replace))
+              (s/replace s (->text s-search) (->text s-replace)))
 
             ;;; Remove tags
             ;;; Use like {{ value|remove-tags:b:span }}
