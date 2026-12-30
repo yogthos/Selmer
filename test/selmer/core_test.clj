@@ -857,6 +857,21 @@
     (is (str/includes? (str sw) "DEPRECATION WARNING"))
     (is (str/includes? (str sw) ":selmer/async"))))
 
+(deftest cycle-state-test
+  (let [template (parse parse-input (java.io.StringReader. "{% for x in xs %}{% cycle a b %}{% endfor %}{% cycle c d %}"))
+        render   #(render-template template {:xs [1 2 3]})]
+    (testing "each render starts with the first value"
+      (is (= ["abac" "abac" "abac"] (repeatedly 3 render))))
+    (testing "renders at the same time don't share the position"
+      (is (= ["abac"] (distinct (pmap (fn [_] (render)) (range 500)))))))
+  (testing "files that are cached"
+    (with-files {"cycle.html" "{% for x in xs %}{% cycle a b %}{% endfor %}"}
+      (fn [opts]
+        (is (= ["aba" "aba"] (repeatedly 2 #(render-file "cycle.html" {:xs [1 2 3]} opts)))))))
+  (testing "the position is kept in nested loops and in the content of other tags"
+    (is (= "aba;bab;" (render "{% for x in xs %}{% for y in ys %}{% cycle a b %}{% endfor %};{% endfor %}" {:xs [1 2] :ys [1 2 3]})))
+    (is (= "aba" (render "{% for x in xs %}{% if x %}{% with y=x %}{% cycle a b %}{% endwith %}{% endif %}{% endfor %}" {:xs [1 2 3]})))))
+
 (deftest cycle-test
   (is
     (= "\"foo\"1\"bar\"2\"baz\"1\"foo\"2\"bar\"1"

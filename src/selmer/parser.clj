@@ -111,15 +111,22 @@
 ;; render-template renders at runtime, accepts
 ;; post-parsing vectors of INode elements.
 
-(defn render-template
-  " vector of ^selmer.node.INodes and a context map."
-  [template context-map]
+(defn- render-nodes [template context-map]
   (let [buf (StringBuilder.)]
     (doseq [^selmer.node.INode element template]
       (if-let [value (.render-node element context-map)]
         (.append buf value)
         (.append buf (*missing-value-formatter* (:tag (meta element)) context-map))))
     (.toString buf)))
+
+(defn render-template
+  " vector of ^selmer.node.INodes and a context map."
+  [template context-map]
+  ;; the template can be cached, so the positions can't be a part of it
+  (if (:cycle? (meta template))
+    (binding [*cycle-positions* (atom {})]
+      (render-nodes template context-map))
+    (render-nodes template context-map)))
 
 (defn render
   " render takes the string, the context-map and possibly also opts. "
@@ -392,7 +399,8 @@
             *tags*                 (atom [])]
     (with-meta
       (parse-fn input params)
-      {:all-tags @*tags*})))
+      {:all-tags @*tags*
+       :cycle?   (boolean (some #(= :cycle (:tag-name %)) @*tags*))})))
 
 (defn- in-scope?
   "Checks if a path leads to something that was set by a for or a with tag."

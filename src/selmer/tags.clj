@@ -411,15 +411,17 @@
     (let [href-attr-val (build-uri-for-script-or-style-tag uri context-map)]
       (str "<link href=\"" href-attr-val "\" rel=\"stylesheet\" type=\"text/css\" />"))))
 
+;; An atom with the position of each cycle tag in the template that's being rendered.
+(def ^:dynamic *cycle-positions* nil)
+
 (defn cycle-handler [args _ _ _]
-  (let [fields (vec args)
-        length (dec (count fields))
-        i      (int-array [0])]
+  (let [fields    (vec args)
+        id        (Object.)
+        ;; for a tag that's rendered without render-template
+        positions (atom {})]
     (fn [_]
-      (let [cur-i (aget i 0)
-            val   (fields cur-i)]
-        (aset i 0 (if (< cur-i length) (inc cur-i) 0))
-        val))))
+      (let [position (get (swap! (or *cycle-positions* positions) update id (fnil inc -1)) id)]
+        (fields (mod position (count fields)))))))
 
 (defn safe-handler [args tag-content render rdr]
   (let [content (get-in (tag-content rdr :safe :endsafe) [:safe :content])]
