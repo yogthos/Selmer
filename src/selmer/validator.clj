@@ -18,7 +18,7 @@
 
 (defn format-tag [{:keys [tag-name tag-value tag-type args]}]
   (condp = tag-type
-    :expr (str *tag-open* *tag-second* " " (name tag-name) " " (if args (str (clojure.string/join args) " ")) *tag-second* *tag-close*)
+    :expr (str *tag-open* *tag-second* " " (if tag-name (str (name tag-name) " ")) (if args (str (str/join " " args) " ")) *tag-second* *tag-close*)
     :filter (str *tag-open* *filter-open* (name tag-value) *filter-close* *tag-close*)
     (str tag-name " " tag-value " " tag-type " " args)))
 
@@ -56,61 +56,76 @@
   (condp = tag-type
     :expr
     (let [last-tag (last tags)
-          end-tags (get @closing-tags (:tag-name last-tag))]
+          end-tags (get @closing-tags (:tag-name last-tag))
+          closing? (some #{tag-name} (close-tags))]
       (doseq [arg args] (validate-filters template line (assoc tag :tag-value arg)))
       (cond
         (nil? tag-name)
         (validation-error "No tag name supplied for the tag" tag line template)
 
-        (not-any? #{tag-name} (concat (close-tags) (keys @expr-tags)))
+        (not (or closing? (contains? @expr-tags tag-name)))
         (validation-error "Unrecognized tag found" tag line template)
 
         ;; check if we have closing tag
         ;; handle the case where it's an intermediate tag
         ;; throw an exception if it doesn't belong to the last open tag
-        (some #{tag-name} (close-tags))
+        closing?
         (let [tags (vec (butlast tags))]
           (if (some #{tag-name} end-tags)
             (if (not-empty (get @closing-tags tag-name))
               (conj tags (assoc tag :line line)) tags)
-            (validation-error "No closing tag found for the tag" last-tag (:line last-tag) template)))
+            (if last-tag
+              (validation-error "No closing tag found for the tag" last-tag (:line last-tag) template)
+              (validation-error "Found an orphan closing tag" tag line template))))
 
         (not-empty (get @closing-tags tag-name))
         (conj tags (assoc tag :line line))
-
-        (some #{tag-name} (close-tags))
-        (validation-error "Found an orphan closing tag" tag line template)
 
         :else tags))
     :filter
     (do (validate-filters template line tag) tags)))
 
-(defn skip-verbatim-tags [tag-info rdr line template]
-  (if (= :verbatim (:tag-name tag-info))
-    (loop [ch (read-char rdr)]
-      (if ch
-        (if-not (and
-                  (open-tag? ch rdr)
-                  (= :endverbatim (:tag-name (read-tag-info rdr))))
-          (recur (read-char rdr)))))
-    tag-info))
+(defn- count-lines [^String s]
+  (loop [lines 0
+         index (.indexOf s "\n")]
+    (if (neg? index)
+      lines
+      (recur (inc lines) (.indexOf s "\n" (inc index))))))
 
-(defn read-tag [rdr line template]
+(defn read-tag
+  "Reads a tag or a short comment. If it's a comment or a verbatim tag, then
+  everything up to the tag that closes it is read as well. Returns the tag, or nil
+  if there's nothing left to validate, and the number of lines that were read."
+  [rdr line template]
   (try
-    (-> (read-tag-info rdr) (skip-verbatim-tags rdr line template))
+    (let [^String tag-str (read-tag-content rdr)
+          tag      (when-not (= *short-comment-second* (.charAt tag-str 1))
+                     (parse-tag-info tag-str))
+          tag-name (:tag-name tag)
+          [text closing-tag] (case tag-name
+                               :comment  (read-until-tag rdr "endcomment" "comment")
+                               :verbatim (read-until-tag rdr "endverbatim")
+                               nil)]
+      [(when-not (or closing-tag (= :verbatim tag-name)) tag)
+       (count-lines (str tag-str text closing-tag))])
     (catch Exception ex
       (validation-error (str "Error parsing the tag: " (.getMessage ex)) nil line template))))
 
 (defn validate-tags [template]
   (with-open [rdr (io/reader template)]
     (loop [tags [], ch (read-char rdr), line 1]
-      (if ch
-        (if (open-tag? ch rdr)
-          (if-let [tag-info (read-tag rdr line template)]
-            (recur (validate-tag template line tags tag-info) (read-char rdr) line)
-            (recur tags (read-char rdr) line))
-          (recur tags (read-char rdr) (if (= \newline ch) (inc line) line)))
-        tags))))
+      (cond
+        (nil? ch)
+        tags
+
+        (or (open-tag? ch rdr) (open-short-comment? ch rdr))
+        (let [[tag lines] (read-tag rdr line template)]
+          (recur (if tag (validate-tag template line tags tag) tags)
+                 (read-char rdr)
+                 (+ line (long lines))))
+
+        :else
+        (recur tags (read-char rdr) (if (= \newline ch) (inc line) line))))))
 
 (defn validate [template]
   (when @validate?
@@ -118,11 +133,10 @@
     (if-let [orphan-tags (not-empty (validate-tags template))]
       (validation-error
         (->> orphan-tags
-             (map (fn [{:keys [tag-name line] :as tag}] (str (format-tag tag) " on line " line)))
-             (interpose ", ")
-             doall
-             (clojure.string/join "The template contains orphan tags: "))
+             (map (fn [{:keys [line] :as tag}] (str (format-tag tag) " on line " line)))
+             (str/join ", ")
+             (str "The template contains orphan tags: "))
         "The template contains orphan tags."
         nil
-        orphan-tags
+        (map (fn [{:keys [line] :as tag}] {:tag tag :line line}) orphan-tags)
         template))))

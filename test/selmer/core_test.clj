@@ -5,6 +5,7 @@
             [selmer.tags :refer :all]
             [selmer.filters :refer :all :exclude [add-filter!]]
             [selmer.parser :refer :all]
+            [selmer.temp-files :refer [render-files]]
             [selmer.template-parser :refer :all]
             [selmer.util :refer :all]
             [clojure.java.io :as io]
@@ -170,6 +171,44 @@
     (is
       (= "/page?name=foo - xyz" (render-file "templates/include.html" {:gridid "xyz"})))))
 
+(deftest block-super
+  (are [expected parent child]
+      (= expected (render-files {"base.txt" parent
+                                 "main.txt" (str "{% extends \"base.txt\" %}" child)}
+                                {:name "Bob"}))
+    "Hello Bob!"
+    "{% block a %}Hello {{name}}{% if x %}x{% endif %}{% endblock %}"
+    "{% block a %}{{block.super}}!{% endblock %}"
+
+    "$('a').b(\"\\d\")!"
+    "{% block a %}$('a').b(\"\\d\"){% endblock %}"
+    "{% block a %}{{block.super}}!{% endblock %}"
+
+    "[A(B!)]"
+    "[{% block a %}A({% block b %}B{% endblock %}){% endblock %}]"
+    "{% block b %}{{block.super}}!{% endblock %}"
+
+    "[A(B)!]"
+    "[{% block a %}A({% block b %}B{% endblock %}){% endblock %}]"
+    "{% block a %}{{block.super}}!{% endblock %}"
+
+    "{{block.super}} is A"
+    "{% block a %}A{% endblock %}"
+    "{% block a %}{% verbatim %}{{block.super}}{% endverbatim %} is {{block.super}}{% endblock %}")
+  (testing "with a template in between"
+    (is (= "[<Bob>ab]"
+           (render-files {"base.txt" "[{% block a %}<{{name}}>{% endblock %}]"
+                          "mid.txt"  "{% extends \"base.txt\" %}{% block a %}{{block.super}}a{% endblock %}"
+                          "main.txt" "{% extends \"mid.txt\" %}{% block a %}{{block.super}}b{% endblock %}"}
+                         {:name "Bob"}))))
+  (testing "in an included template"
+    (is (= "[<ab>c]"
+           (render-files {"base.txt" "[{% block a %}a{% endblock %}]"
+                          "mid.txt"  "{% extends \"base.txt\" %}{% block a %}{{block.super}}b{% endblock %}"
+                          "inc.txt"  "<{{block.super}}>"
+                          "main.txt" "{% extends \"mid.txt\" %}{% block a %}{% include \"inc.txt\" %}c{% endblock %}"}
+                         {})))))
+
 (deftest include-in-path-name
   (is
     (= "main template foo body" (render-file "templates/my-include.html" {:foo "foo"}))))
@@ -232,6 +271,36 @@
       (= "foo bar baz some-value some-other-value" (render-file "templates/inheritance/include/another-grandparent.html" {:my-variable "some-value"
                                                                                                                           :my-other-variable "some-other-value"})))))
 
+(deftest include-with-a-closing-marker-in-a-value
+  (is (= "<{}>"
+         (render-files {"main.txt" "{% include \"inc.txt\" with x=\"{}\" %}"
+                        "inc.txt"  "<{{x}}>"}
+                       {}))))
+
+(deftest include-that-ends-with-an-opening-brace
+  (is (= "{1}"
+         (render-files {"main.txt" "{% include \"inc.txt\" %}{{x}}}"
+                        "inc.txt"  "{"}
+                       {:x 1}))))
+
+(deftest child-template-with-tags-outside-of-blocks
+  (are [tag] (= "<child>"
+                (render-files {"base.txt" "<{% block a %}{% endblock %}>"
+                               "main.txt" (str "{% extends \"base.txt\" %}" tag "{% block a %}child{% endblock %}")}
+                              {:x 1}))
+    "{{x}}"
+    "{% if x %}text{% endif %}"
+    "{% comment %}text{% endcomment %}"
+    "{% verbatim %}{% block a %}{% endverbatim %}"))
+
+(deftest custom-tags-that-start-with-the-name-of-a-built-in-tag
+  (are [tag] (= "a<b>" (render (str "a{% " (name tag) " \"b\" %}")
+                               {}
+                               {:custom-tags {tag (tag-handler (fn [[arg] _] (str "<" (read-string arg) ">")) tag)}}))
+    :include-css
+    :extends-css
+    :embed-css
+    :block-css))
 
 (deftest render-file-accepts-resource-URL
   (is
@@ -283,7 +352,15 @@
                      :filter-open          \(
                      :filter-close         \)
                      :tag-second           \#
-                     :short-comment-second \%}))))
+                     :short-comment-second \%})))
+  (testing "tags and filters that are passed to render-file for the first time"
+    (is (= "<a>"
+           (render-files {"main.txt" "{% new-tag x|new-filter %}"}
+                         {:x "a"}
+                         {:custom-tags    {:new-tag (tag-handler (fn [[arg] context-map]
+                                                                   (str "<" (render (str "{{" arg "}}") context-map) ">"))
+                                                                 :new-tag)}
+                          :custom-filters {:new-filter identity}})))))
 
 (deftest no-tag
   (is (= "{" (render-file "templates/no_tag.html" {}))))
@@ -291,6 +368,47 @@
 (deftest tags-validation
   (is
     (= "5" (render-file "templates/tags-test.html" {:business {:employees (range 5)}}))))
+
+(deftest validation-skips-comments-and-verbatim
+  (are [expected template] (= expected (render-files {"main.txt" template} {}))
+    "ab"             "a{# {% if x %} {{ y|nope }} \" #}b"
+    "ab"             "a{% comment %} {% if x %} {{ y|nope }} \" {% comment %}{% endcomment %} {% endcomment %}b"
+    "{{ it's \"x }}" "{% verbatim %}{{ it's \"x }}{% endverbatim %}")
+  (is (thrown-with-msg? Exception #"orphan tags: \{% comment %\} on line 2"
+                        (render-files {"main.txt" "a\n{% comment %}b"} {}))))
+
+(deftest validation-messages
+  (let [error (fn [template]
+                (try (render-files {"main.txt" template} {})
+                     (catch clojure.lang.ExceptionInfo ex
+                       [(first (string/split (.getMessage ex) #" for template "))
+                        (map (juxt :tag :line) (:validation-errors (ex-data ex)))])))]
+    (is (= ["The template contains orphan tags: {% if x = 1 %} on line 1, {% for y in z %} on line 2"
+            [["{% if x = 1 %}" 1] ["{% for y in z %}" 2]]]
+           (error "{% if x = 1 %}\n{% for y in z %}")))
+    (is (= ["No closing tag found for the tag {% if x = 1 %} on line 1"
+            [["{% if x = 1 %}" 1]]]
+           (error "{% if x = 1 %}\n{% endfor %}")))
+    (is (= ["Found an orphan closing tag {% endif %} on line 2"
+            [["{% endif %}" 2]]]
+           (error "a\n{% endif %}")))
+    (is (= ["No tag name supplied for the tag {% %} on line 2"
+            [["{% %}" 2]]]
+           (error "a\n{% %}")))))
+
+(deftest validation-line-numbers
+  (are [lines] (thrown-with-msg? Exception #"Unrecognized filter x\|nope .* on line 5 "
+                                 (render-files {"main.txt" (str lines "{{x|nope}}")} {}))
+    "a\nb\nc\nd\n"
+    "{% if\nx\n%}\n{% endif %}\n"
+    "{# a\nb\nc\n#}\n"
+    "{% comment %}\n\n\n{% endcomment %}\n"
+    "{% verbatim %}\n{{\n\n{% endverbatim %}\n")
+  (testing "tags that aren't closed"
+    (is (thrown-with-msg? Exception #"Expected closing delimiter: \{\{ x on line 2 "
+                          (render-files {"main.txt" "a\n{{ x"} {})))
+    (is (thrown-with-msg? Exception #"comment tag was not closed on line 2 "
+                          (render-files {"main.txt" "a\n{# x"} {})))))
 
 (deftest test-now
   (let [date-format "dd MM yyyy"
@@ -309,7 +427,19 @@
        (render "foo {% if x %}if{# nonono #}{%endif%} blah" {:x true})))
   (is
     (= "foo bar  blah"
-       (render "foo bar {# baz test {{x}} #} blah" {}))))
+       (render "foo bar {# baz test {{x}} #} blah" {})))
+  (testing "tags in a comment aren't processed"
+    (are [template] (= "ab" (render template {}))
+      "a{# {% include \"nope.html\" %} #}b"
+      "a{# {% block x %} #}b"
+      "a{% comment %}{% include \"nope.html\" %}{% endcomment %}b"
+      "a{% comment %}{% extends \"nope.html\" %}{% block x %}{% endcomment %}b"
+      "a{% comment %}x{% comment %}y{% endcomment %}z{% endcomment %}b"))
+  (testing "comments that aren't closed"
+    (is (thrown-with-msg? Exception #"short-form comment tag was not closed"
+                          (render "a{# b" {})))
+    (is (thrown-with-msg? Exception #"No closing tag found for :comment"
+                          (render "a{% comment %}b" {})))))
 
 
 (deftest test-firstof
@@ -320,7 +450,16 @@
   (is (= "{{if dying}}Still alive.{{/if}}"
          (render "{% verbatim %}{{if dying}}Still alive.{{/if}}{% endverbatim %}" {})))
   (is (= (fix-line-sep "\n<p class=\"name\">{%=file.name%}</p>\n\n")
-         (render-file "templates/verbatim.html" {}))))
+         (render-file "templates/verbatim.html" {})))
+  (testing "nothing inside of it is treated as a tag"
+    (are [text] (= (str text "b") (render (str "{% verbatim %}" text "{% endverbatim %}b") {}))
+      "{% include \"nope.html\" %}"
+      "{% block x %}"
+      "{# {{ {%"
+      "{% comment %}"))
+  (testing "custom markers"
+    (is (= "[{x}] b"
+           (render "[% verbatim %][{x}][% endverbatim %] b" {} {:tag-open \[ :tag-close \]})))))
 
 (deftest test-with
   (is
@@ -1765,4 +1904,7 @@
          (render-file "templates/embed/lexical.html" {})))
    (is
       (= (fix-line-sep "Render a block with value\n\n")
-         (render-file "templates/embed/with.html" {})))))
+         (render-file "templates/embed/with.html" {}))))
+  (testing "embed that isn't closed"
+    (is (thrown-with-msg? Exception #"No closing tag found for :embed"
+                          (render "{% embed \"templates/embed/embedded.html\" %} b" {})))))

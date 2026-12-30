@@ -108,9 +108,61 @@
 
 (def ^:dynamic *tags* nil)
 
+;; when true, lines that only have tags without any output on them are dropped
+(def ^:dynamic *trim-tag-lines* false)
+
 (defn check-tag-args [args]
   (if (even? (count (filter #{\"} args)))
     args (throw (ex-info (str "malformed tag arguments in " args) {:args args}))))
+
+(defn- trim-dashes
+  "Separates the text between the delimiters of a tag from the dashes used for
+  whitespace control. Returns [left? text right?], so the text in {%- if x %}
+  gives [true \" if x \" false].
+
+  A dash that's a part of something else is left in the text. It can be the end
+  of a filter argument, as in {{xs|join:-}}, or of a line in a comment, as in
+  {#---- comment ----#}."
+  [^String text]
+  (let [left?  (and (.startsWith text "-")
+                    (some? (re-find #"\A-[^-]" text)))
+        right? (and (.endsWith text "-")
+                    (some? (re-find #"[^-]-\z" text))
+                    (nil? (re-find #":[^\s\":|]*-\z" text)))]
+    [left?
+     (if (or left? right?)
+       (subs text (if left? 1 0) (if right? (dec (count text)) (count text)))
+       text)
+     right?]))
+
+(defn split-dashes
+  "Same as trim-dashes, but for the source of a tag."
+  [^String tag-str]
+  (let [end (- (count tag-str) 2)]
+    (if (< end 2)
+      [false tag-str false]
+      (let [[left? text right? :as split] (trim-dashes (subs tag-str 2 end))]
+        (if (or left? right?)
+          [left? (str (subs tag-str 0 2) text (subs tag-str end)) right?]
+          (assoc split 1 tag-str))))))
+
+(defn- tag-info [tag-type text]
+  (let [[_ text] (trim-dashes text)
+        content  (->> text
+                      (check-tag-args)
+                      (re-seq (if (= :filter tag-type)
+                                #"(?:[^\"]|\"[^\"]*\")+"
+                                #"(?:[^\s\"]|\"[^\"]*\")+"))
+                      (remove empty?)
+                      (map (fn [^String s] (.trim s))))
+        tag-info (merge {:tag-type tag-type}
+                        (if (= :filter tag-type)
+                          {:tag-value (first content)}
+                          {:tag-name (keyword (first content))
+                           :args     (next content)}))]
+    (when *tags*
+      (swap! *tags* conj tag-info))
+    tag-info))
 
 (defn read-tag-info [rdr]
   (let [buf      (StringBuilder.)
@@ -123,21 +175,13 @@
                          (= *tag-close* ch2)))
         (.append buf ch1)
         (recur ch2 (read-char rdr))))
-    (let [content (->> (.toString buf)
-                       (check-tag-args)
-                       (re-seq (if filter?
-                                 #"(?:[^\"]|\"[^\"]*\")+"
-                                 #"(?:[^\s\"]|\"[^\"]*\")+"))
-                       (remove empty?)
-                       (map (fn [^String s] (.trim s))))
-          tag-info (merge {:tag-type tag-type}
-                          (if (= :filter tag-type)
-                            {:tag-value (first content)}
-                            {:tag-name (keyword (first content))
-                             :args     (next content)}))]
-          (when *tags*
-            (swap! *tags* conj tag-info))
-          tag-info)))
+    (tag-info tag-type (.toString buf))))
+
+(defn parse-tag-info
+  "Same as read-tag-info, for a tag that has already been read."
+  [^String tag-str]
+  (tag-info (if (= *filter-open* (.charAt tag-str 1)) :filter :expr)
+            (subs tag-str 2 (- (count tag-str) 2))))
 
 (defn peek-rdr [^java.io.Reader rdr]
   (.mark rdr 1)
@@ -150,24 +194,66 @@
      (do ~@body)
      (.toString ~buf)))
 
-(defn read-tag-content [rdr]
-  (->buf [buf]
-         (let [next-ch (peek-rdr rdr)
-               filter? (not= *tag-second* next-ch)]
-           (.append buf *tag-open*)
-           (when next-ch
-             (loop []
-               (let [ch (read-char rdr)]
-                 (cond
-                   (or (= *tag-close* ch)
-                       (= *filter-close* ch))
-                   (.append buf ch)
-                   (nil? ch)
-                   (throw (java.io.EOFException. (str "Expected closing delimiter: " buf)))
-                   :else (do (.append buf ch)
-                             (recur)))))
-             (when filter?
-               (.append buf (read-char rdr)))))))
+(defn read-tag-content
+  "Reads the rest of a tag or a short comment, after the character that opens it.
+  Returns all of it, including the delimiters."
+  [^java.io.Reader rdr]
+  (let [second-char (read-char rdr)
+        comment?    (= *short-comment-second* second-char)
+        closing     (int (cond
+                           comment?                      *short-comment-second*
+                           (= *filter-open* second-char) *filter-close*
+                           :else                         *tag-second*))
+        tag-close   (int *tag-close*)
+        buf         (StringBuilder. (str *tag-open* second-char))]
+    ;; {#} is a comment, but {%} isn't a tag
+    (loop [previous (long (if comment? closing -1))]
+      (let [ch (.read rdr)]
+        (when (neg? ch)
+          (throw (if comment?
+                   (ex-info "short-form comment tag was not closed" {})
+                   (java.io.EOFException. (str "Expected closing delimiter: " buf)))))
+        (.append buf (char ch))
+        (when-not (and (== closing previous) (== tag-close ch))
+          (recur ch))))
+    (.toString buf)))
+
+(defn get-tag-name
+  "Returns the name of the tag, or nil if it's a variable or a comment."
+  [^String tag-str]
+  (when (= *tag-second* (.charAt tag-str 1))
+    (re-find #"[^\s\"]+" (subs tag-str 2 (- (count tag-str) 2)))))
+
+(defn read-until-tag
+  "Reads up to the end of the tag with the given name. Everything in front of it
+  is just text, even if it looks like a tag. Returns the text and the source of
+  the tag, which is nil if there isn't one.
+
+  Tags that have the opening name need a closing tag of their own."
+  [rdr closing & [opening]]
+  (let [buf (StringBuilder.)]
+    (loop [open 1, start -1, previous nil]
+      (let [ch (read-char rdr)]
+        (when ch (.append buf ch))
+        (cond
+          (nil? ch)
+          [(.toString buf) nil]
+
+          (and (= *tag-open* previous) (= *tag-second* ch))
+          (recur open (- (.length buf) 2) nil)
+
+          (and (= *tag-second* previous) (= *tag-close* ch) (not (neg? start)))
+          (let [tag-name (-> (.substring buf start) split-dashes second get-tag-name)
+                open     (long (cond
+                                 (= closing tag-name) (dec open)
+                                 (= opening tag-name) (inc open)
+                                 :else open))]
+            (if (zero? open)
+              [(.substring buf 0 start) (.substring buf start)]
+              (recur open -1 nil)))
+
+          :else
+          (recur open start ch))))))
 
 (defn open-tag? [ch rdr]
   (and (= *tag-open* ch)

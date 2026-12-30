@@ -292,19 +292,7 @@
         (or first-true "")))))
 
 (defn read-verbatim [rdr]
-  (->buf [buf]
-         (loop [ch (read-char rdr)]
-           (when ch
-             (cond
-               (open-tag? ch rdr)
-               (let [tag (read-tag-content rdr)]
-                 (if-not (re-matches #"\{\%\s*endverbatim\s*\%\}" tag)
-                   (do (.append buf tag)
-                       (recur (read-char rdr)))))
-               :else
-               (do
-                 (.append buf ch)
-                 (recur (read-char rdr))))))))
+  (first (read-until-tag rdr "endverbatim")))
 
 (defn verbatim-handler [args _ render rdr]
   (let [content (read-verbatim rdr)]
@@ -546,6 +534,18 @@
                 :verbatim  [:endverbatim]
                 :with      [:endwith]
                 :embed     [:endembed]}))
+
+;; Built-in tags that don't have any output of their own, only their content does.
+(def silent-tags
+  #{:if :elif :else :endif
+    :ifequal :endifequal
+    :ifunequal :endifunequal
+    :for :empty :endfor
+    :block :endblock
+    :with :endwith
+    :safe :endsafe
+    :comment :endcomment
+    :verbatim :endverbatim})
 
 ;;helpers for custom tag definition
 (defn render-tags [context-map tags]

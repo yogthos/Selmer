@@ -17,6 +17,7 @@ A fast, [Django](https://docs.djangoproject.com/en/dev/ref/templates/builtins/) 
 - [Filters](#filters)
 - [Tags](#tags)
 - [Template Inheritance](#template-inheritance)
+- [Whitespace Control](#whitespace-control)
 - [Missing values](#missing-values)
 - [Internationalization](#internationalization)
 - [License](#license)
@@ -1326,6 +1327,59 @@ You may also specify more than one value:
 </html>
 ```
 
+
+## Whitespace Control
+
+The whitespace around tags is left as it is. If there's nothing but a tag on a line, then you'll end up with a
+blank line in the output:
+
+```clojure
+(render "{% for x in xs %}\n* {{x}}\n{% endfor %}\ndone" {:xs ["a" "b"]})
+=>"\n* a\n\n* b\n\ndone"
+```
+
+### Lines With Only Tags
+
+Use the `:trim-tag-lines` option to leave out the lines that only have tags without any output on them:
+
+```clojure
+(render "{% for x in xs %}\n* {{x}}\n{% endfor %}\ndone"
+        {:xs ["a" "b"]}
+        {:trim-tag-lines true})
+=>"* a\n* b\ndone"
+```
+
+It works for `render-file` as well. The option is off by default, you can change that for all templates using
+`(selmer.parser/trim-tag-lines-on!)` and `(selmer.parser/trim-tag-lines-off!)`.
+
+The tags without any output are `if`, `ifequal`, `ifunequal`, `for`, `with`, `block`, `safe`, `verbatim` and `comment`,
+along with the ones that belong to them, such as `else` and `endif`. There can be several of them on a line. Lines with
+anything else on them, such as variables, custom tags or an `include`, are left alone and so are blank lines.
+
+This is done for each file before the blocks are replaced. When the tags of a block have lines of their own in the parent
+template, then they should have them in the child template too. Otherwise, the text that comes after the block will end
+up on the last line of its content.
+
+### Dashes
+
+Add a dash to the start or the end of a tag to remove all the whitespace on that side of it, including line endings.
+It works the same way as it does in [Jinja](https://jinja.palletsprojects.com/en/stable/templates/#whitespace-control),
+and can be used with variables and comments too:
+
+```clojure
+(render "a {%- if x -%} b {%- endif %} c" {:x true})
+=>"ab c"
+
+(render "a {{- x -}} b" {:x 1})
+=>"a1b"
+
+(render "a {#- note -#} b" {})
+=>"ab"
+```
+
+A dash at the end of a filter argument is a part of the argument, so `{{xs|join:-}}` still puts dashes between the items.
+Add a space if you need both, as in `{{xs|join:- -}}`. If the name of a variable starts or ends with a dash, then it needs
+a space next to it as well, as in `{{ x- }}`.
 
 ## Missing values
 
