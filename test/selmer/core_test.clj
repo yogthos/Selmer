@@ -2907,6 +2907,14 @@
     (is (= "8" (<< "{{5|add:3}}")))
     (is (= "2" (as-> 1 $ (inc $) (<< "{{$}}"))))
     (is (= "" (<< "{{0.x}}"))))
+  (testing "names of classes"
+    (are [expected s] (= expected (<< s))
+      ""  "{{String}}"
+      ""  "{{String.foo}}"
+      ""  "{{java..lang..String}}"
+      ""  "{{there..is..no..such..Class}}"
+      "x" "{{String|default:x}}")
+    (is (= "foo" (let [String "foo"] (<< "{{String}}")))))
 
   (testing "other templates"
     (is (= (render "{% include \"templates/snippet.html\" %}" {:url "a" :gridid "b"})

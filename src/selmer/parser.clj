@@ -479,13 +479,22 @@
   []
   `(zipmap (mapv keyword (quote ~(keys &env))) (vector ~@(keys &env))))
 
+(defn- find-var-in
+  "Returns the var for a symbol, or nil if there isn't one. A symbol can also be the name of
+  a class, and any symbol with a dot in it is taken for one."
+  [ns sym]
+  (let [v (try
+            (ns-resolve ns sym)
+            (catch ClassNotFoundException _ nil))]
+    (when (var? v) v)))
+
 (defn ^:no-doc resolve-var-from-kw [ns env kw]
   (if (namespace kw)
-    (when-let [v (ns-resolve ns (symbol (str (namespace kw) "/" (name kw))))] {kw @v})
+    (when-let [v (find-var-in ns (symbol (namespace kw) (name kw)))] {kw @v})
     (or
      ;; check local env first
      (when-let [[_ v] (find env kw)] {kw v})
-     (when-let [v (ns-resolve ns (symbol (name kw)))] {kw @v}))))
+     (when-let [v (find-var-in ns (symbol (name kw)))] {kw @v}))))
 
 (defmacro <<
   "Resolves the variables from your template string from the local-env, or the
