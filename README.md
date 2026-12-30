@@ -169,7 +169,20 @@ To list the declared variables in the template:
 ```clojure
 (known-variables "{{name}}")
 =>#{:name}
+
+(known-variables "{% for user in users %}{{user.name|default:@unknown}}{% endfor %}")
+=>#{:users :unknown}
 ```
+
+Variables that are set by the template, like `user`, aren't a part of the result. Selmer can't tell what a custom tag does
+with its args, so anything in them that could be the name of a variable is:
+
+```clojure
+(known-variables "{% custom-tag {{foo|upper}} @bar baz \"text\" 5 %}")
+=>#{:foo :bar :baz}
+```
+
+Use `known-variable-paths` to get `[:user :name]` instead of `:user` for `{{user.name}}`.
 
 #### \*\*Important\*\*
 
@@ -410,7 +423,7 @@ Can add Integers and Doubles. If one of the parameters cannot be casted into one
 #### addslashes
 Nota bene, the slashes aren't actually in the input string, but they *are* going to be in the input. Just trying to write valid Clojure code.
 
-`(render "{{name|addslashes}}" {:name "\"Russian tea is best tea\""})` => `"\"Russian tea is best tea\""`
+`(render "{{name|addslashes|safe}}" {:name "\"Russian tea is best tea\""})` => `"\\\"Russian tea is best tea\\\""`
 
 #### block.super
 
@@ -423,7 +436,7 @@ Can be used inside a block to insert the content from the parent block in its pl
 `(render "{{name|capitalize}}" {:name "russian tea is best tea"})` => `"Russian tea is best tea"`
 
 #### center
-`(render "{{name|center:20}}" {:name "yogthos"})` => `"      yogthos     "`
+`(render "{{name|center:20}}" {:name "yogthos"})` => `"       yogthos      "`
 
 #### count
 `(render "{{name|count}}" {:name "Yogthos"})` => `"7"`
@@ -544,7 +557,6 @@ if you wish to render it unescaped use the `safe` filter:
 
 
 #### last
-`(render "{{sequence|last}}" {:sequence 12.34567})` => `7`
 `(render "{{sequence|last}}" {:sequence [1 2 3 4]})` => `4`
 
 #### length
@@ -572,7 +584,7 @@ like `linebreaks` but doesn't insert `<p>` tags. The input is escaped in the sam
 
 #### linenumbers
 Displays text with line numbers.
-`(render "{{foo|linenumbers}}" {:foo "foo\n\bar\nbaz"})` => `"1. foo\n2. bar\n3. baz"`
+`(render "{{foo|linenumbers}}" {:foo "foo\nbar\nbaz"})` => `"1. foo\n2. bar\n3. baz"`
 
 #### lower
 `(render "{{foo|lower}}" {:foo "FOOBaR"})` => `"foobar"`
@@ -673,7 +685,7 @@ same as sort-by, but in reverse order
 
 #### str
 Like the clojure function `str`. So you can do crazy stuff like:
-`(render "{{people|length-is:2|last|str|join:\"-\"}} lad{{people|pluralize:\"y\":\"ies\"}}" {:people [1 2]})` => `"t-r-u-e ladies"`
+`(render "{{people|length-is:2|str|join:\"-\"}} lad{{people|pluralize:\"y\":\"ies\"}}" {:people [1 2]})` => `"t-r-u-e ladies"`
 Without raising an exception.
 
 #### subs
@@ -714,8 +726,7 @@ values are neither Long nor Double.
 
 Replaces all occurrences of the first string with the second string.
 
-`(render "{{foo|replace:foo:bar}}" {:foo "foo test foo ..."})` =\> `"bar test
-bar ..."`
+`(render "{{foo|replace:foo:bar}}" {:foo "foo test foo ..."})` => `"bar test bar ..."`
 
 #### between?
 
@@ -781,14 +792,16 @@ an infix math parsing tag:
 ```
 
 The args passed to the handler by default are not resolved, so if the tag arg contains
-a variable `{{variable}}`, a filter `{{variable|filter}}` or a tag `{% if foo %}bar{% endif %}`,
+a variable `{{variable}}`, a filter `{{variable|filter}}` or a reference `@variable`,
 you will get them as-is inside a string:
 
 ```
 {% custom-tag {{variable}} %} -> "{{variable}}"
 {% custom-tag {{variable|filter}} %} -> "{{variable|filter}}"
-{% custom-tag {% if foo %}bar{% endif %} %} -> "{% if foo %}bar{% endif %}"
+{% custom-tag @variable %} -> "@variable"
 ```
+
+The arg can't have another tag in it, since the first `%}` closes the custom tag.
 
 Similarly, if you have a literal as the arg to a tag, the handler will receive it double quoted:
 
@@ -807,10 +820,15 @@ In both cases, you can use `resolve-arg` to resolve the variable, filter, tag or
 => "Hello Mr John"
 (resolve-arg "Hello John" {})
 => "Hello John"
+(resolve-arg "@user" {:user {:name "John"}})
+=> {:name "John"}
 ```
 
+Use `@variable` when the handler needs the value itself, such as a map or a list. Unlike `{{variable}}`, it's not
+escaped, so the handler has to take care of that when the value ends up in the output.
+
 Here's an example custom tag which works like if/else but if a string ends with some other string,
-and we want to be able to use variables, filters and tags for the string:
+and we want to be able to use variables and filters for the string:
 
 ```clojure
 (add-tag!
@@ -1128,7 +1146,7 @@ prevents any tags inside from being parsed:
 #### with
 injects the specified keys into the context map:
 
-`(render "{% with total=business.employees|count %}{{ total }}{% endwith %}" {:business {:employees (range 5)}})` => `"5 employees"`
+`(render "{% with total=business.employees|count %}{{ total }} employees{% endwith %}" {:business {:employees (range 5)}})` => `"5 employees"`
 
 ### embed
 `embed` is a block that allows you to do lexical inheritance. It works like a scoped `extends` block, allowing you to override blocks of a reusable template.

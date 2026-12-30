@@ -15,8 +15,12 @@
 (declare read-block preprocess-template wrap-in-expression-tag)
 
 (defn get-tag-params [tag-id block-str]
-  (let [tag-id (re-pattern (str "(?s)^.+?" tag-id "\\s*"))]
-    (-> block-str (s/replace tag-id "") (split *tag-second-pattern*) first trim)))
+  (let [tag-id         (re-pattern (str "(?s)^.+?" tag-id "\\s*"))
+        ^String params (s/replace block-str tag-id "")
+        end            (.indexOf params (str *tag-second* *tag-close*))]
+    (trim (if (neg? end)
+            (first (split params *tag-second-pattern*))
+            (subs params 0 end)))))
 
 ;; ----------------------------------------------------------------------------
 ;; Public utilities.
@@ -42,9 +46,15 @@
 (defn string->reader [string]
   (reader (StringReader. string)))
 
+(defn- check-template-name [tag-name template]
+  (when (empty? template)
+    (validator/validation-error "No template supplied for the tag"
+                                {:tag-type :expr :tag-name tag-name} nil nil))
+  template)
+
 (defn get-parent [tag-str]
-  (let [template (get-tag-params "extends" tag-str)]
-    (.substring ^String template 1 (dec (.length ^String template)))))
+  (->> (s/replace (get-tag-params "extends" tag-str) #"^[\"']|[\"']$" "")
+       (check-template-name "extends")))
 
 (defn write-tag? [buf super-tag? existing-block blocks-to-close omit-close-tag?]
   (and buf
@@ -55,9 +65,7 @@
 
 (defn- parse-including-tag [tag-name tag-str]
   (let [params
-        (tokenize-tag-args
-         (get-tag-params tag-name
-                         (.replace ^String tag-str "\\" "/")))
+        (tokenize-tag-args (get-tag-params tag-name tag-str))
 
         [source & include-args] params
 
@@ -65,7 +73,8 @@
         (if (= "with" (first include-args))
           (rest include-args)
           include-args)]
-    {:source   (.replaceAll ^String source "\"" "")
+    {:source   (->> (-> (str source) (s/replace "\"" "") (s/replace "\\" "/"))
+                    (check-template-name tag-name))
      :bindings (partition 2 include-args)}))
 
 (defn- wrap-in-with-tag [template bindings]

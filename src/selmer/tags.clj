@@ -3,7 +3,8 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [literal? parse-literal safe-filter compile-filter-body get-accessor escape-html escape-html*]]
+    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body get-accessor assoc-accessor escape-html escape-html*
+                                  split-value unwrap-safe]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
   (:import [selmer.node TextNode]))
@@ -14,17 +15,28 @@
 
 (defn create-value-mappings [context-map ids value]
   (if (= 1 (count ids))
-    (assoc-in context-map (first ids) value)
-    (reduce
-      (fn [m [path value]] (assoc-in m path value))
-      context-map (map vector ids value))))
+    (assoc-accessor context-map (first ids) value)
+    ;; there can be more names than values
+    (loop [context-map context-map
+           ids         (seq ids)
+           values      (seq value)]
+      (if ids
+        (recur (assoc-accessor context-map (first ids) (first values))
+               (next ids)
+               (next values))
+        context-map))))
 
-(defn aggregate-args [args]
-  (->> args
-       (map #(.split ^String % ","))
-       (apply concat)
-       (split-with (partial not= "in"))))
+(defn aggregate-args
+  "Splits the args of a for tag into the names and what comes after them, which
+  is (\"in\" items)."
+  [args]
+  (let [[ids items] (split-with (partial not= "in") args)]
+    [(->> ids
+          (mapcat #(.split ^String % ","))
+          (remove empty?))
+     items]))
 
+;; The for tag doesn't need these two anymore, but they're public.
 (defn compile-filters [items filter-names]
   (map #(compile-filter-body (str items "|" %) false) filter-names))
 
@@ -36,30 +48,34 @@
                 (name items) value)))
     item filters))
 
+(defn- invalid-args [tag-name args]
+  (ex-info (str "invalid arguments passed to '" tag-name "' tag: " (vec args))
+           {:args args}))
+
+(defn- check-args [tag-name args]
+  (when (empty? args)
+    (throw (invalid-args tag-name args))))
+
 (defn for-handler [args tag-content render rdr]
+  ;; there has to be something after the "in"
+  (when-not (some #{"in"} (butlast args))
+    (throw (invalid-args "for" args)))
   (let [content       (tag-content rdr :for :empty :endfor)
         for-content   (get-in content [:for :content])
         empty-content (get-in content [:empty :content])
         [ids [_ items]] (aggregate-args args)
-        ids           (map parse-accessor ids)
-        [items & filter-names] (when items (.split ^String items "\\|"))
-        ;; prevent literals cascading through filters:
-        for-items     (cond->> items
-                        (literal? items)
-                        (str "for-"))
-        filters       (compile-filters for-items filter-names)
-        item-keys     (parse-accessor items)]
+        ids           (mapv parse-accessor ids)
+        path          (first (split-value items))
+        unfiltered    (compile-filter-body path false)
+        filtered      (compile-filter-body items false)]
     (fn [context-map]
-      (let [buf              (StringBuilder.)
-            unfiltered-items (if (literal? items)
-                               (parse-literal items)
-                               (reduce get-accessor context-map item-keys))]
-
-        (if (and (nil? unfiltered-items) (not empty-content))
+      (let [buf (StringBuilder.)]
+        (if (and (not empty-content) (nil? (unfiltered context-map)))
           ;item was not in the context map and it didn't have an {% empty %} fallback
-          (.append buf (*missing-value-formatter* {:tag-name :for :args item-keys} context-map))
+          (.append buf (*missing-value-formatter* {:tag-name :for :args (parse-accessor path)} context-map))
           ;item was in context map, keep going
-          (let [items  (apply-filters unfiltered-items filters context-map for-items)
+          (let [items  (filtered context-map)
+                items  (if (:selmer/safe (meta items)) (unwrap-safe items) items)
                 length (count items)]
             (if (and empty-content (empty? items))
               (.append buf (render empty-content context-map))
@@ -110,45 +126,99 @@
          (throw (ex-info (str "Unrecognized operator in 'if' statement: " op)
                          {:args op}))))
 
-(defn- num? [v]
-  (and v (re-matches #"-?[0-9]*\.?[0-9]+" v)))
+(defn- num?
+  "Checks if a string is a number. Doubles can look like 1.0E7."
+  [v]
+  (and v (re-matches #"-?(?:[0-9]*\.)?[0-9]+|-?[0-9]+\.[0-9]+E-?[0-9]{1,3}" v)))
+
+(defn- compile-later
+  "Returns a fn that calls compile with the args when it's needed for the first time, and
+  then calls the result with the context map. If there's a mistake in the template, then
+  it's an error in each render. A lazy sequence is just empty after the first error."
+  [compile & args]
+  (let [compiled (delay (apply compile args))]
+    (fn [context-map]
+      (@compiled context-map))))
+
+(defn- compile-value
+  "Compiles an arg that's compared with something, so it's not escaped. It returns
+  nil for a missing value. If it's a filter that returns nil then it's an empty
+  string, the same as in the output."
+  [arg]
+  (compile-later compile-filter-body arg false #(if (nil? %) "" (unwrap-safe %))))
+
+(defn- text [x]
+  (some-> x str))
+
+(defn- not-blank
+  "Returns nil for an empty string or list, and the value for anything else."
+  [x]
+  (when-not (or (= "" x) (and (coll? x) (empty? x)))
+    x))
+
+(defn- equal-values?
+  "Checks if values are equal, or if they look the same. The ones in a template are
+  strings, so that's how 5 is equal to \"5\"."
+  [& values]
+  (or (apply = values)
+      (apply = (map text values))))
+
+(defn- number-text
+  "Same as text, except that 1/2 is 0.5, since a ratio can't be parsed."
+  [x]
+  (text (if (ratio? x) (double x) x)))
+
+(defn- exact-number
+  "Returns the number for a value or its text without rounding it, or nil if it doesn't
+  look like a number."
+  [x]
+  (if (decimal? x)
+    x
+    (let [s (number-text x)]
+      ;; it takes a long time to parse a string with thousands of digits
+      (when (and (< (count s) 200) (num? s))
+        (BigDecimal. ^String s)))))
+
+(defn- equal-numbers?
+  "Checks if values are the same number, even if it's 2 and 2.0."
+  [x y]
+  (let [x (exact-number x)
+        y (exact-number y)]
+    (and x y (== x y))))
 
 (defn- parse-double-value [v]
   (java.lang.Double/parseDouble v))
+
+(defn- parse-number-value [v]
+  (or (exact-number v) (parse-double-value v)))
 
 (defn parse-numeric-params [p1 op p2]
   (let [comparator (match-comparator op)]
     (cond
       (and (not (num? p1)) (not (num? p2)))
-      [#(comparator (parse-double-value %1) (parse-double-value %2)) p1 p2]
+      [#(comparator (parse-number-value %1) (parse-number-value %2)) p1 p2]
 
       (num? p1)
-      [#(comparator (parse-double-value p1) (parse-double-value %)) nil p2]
+      (let [n (parse-number-value p1)]
+        [#(comparator n (parse-number-value %)) nil p2])
 
       (num? p2)
-      [#(comparator (parse-double-value %) (parse-double-value p2)) p1 nil])))
+      (let [n (parse-number-value p2)]
+        [#(comparator (parse-number-value %) n) p1 nil]))))
 
 (defn numeric-expression-evaluation [[comparator context-key1 context-key2]]
   ; Parse the filter bodies first and close over them.
   ; This makes them cached.
-  (let [l (when context-key1 (compile-filter-body context-key1))
-        r (when context-key2 (compile-filter-body context-key2))]
+  (let [args (mapv compile-value (remove nil? [context-key1 context-key2]))]
     (fn [context-map]
-      (let [value1 (when context-key1 (not-empty (l context-map)))
-            value2 (when context-key2 (not-empty (r context-map)))]
-        (cond
-          (and value1 value2)
-          (comparator value1 value2)
-
-          value1
-          (comparator value1)
-
-          value2
-          (comparator value2))))))
+      (let [values (map #(number-text (not-blank (% context-map))) args)]
+        ; a missing value isn't bigger or smaller than anything
+        (when (every? some? values)
+          (apply comparator values))))))
 
 (defn if-any-all-fn [op params]
   ; op is either the function "some" or "any"
-  (let [filters (map compile-filter-body params)]
+  (let [filters (mapv #(compile-later compile-filter-body %) params)]
     (fn if-any-all-runtime-test [context-map]
       ; We want to short-circuit here, in case
       ; the first arg is true for ANY, or false for ALL.
@@ -156,18 +226,12 @@
           filters))))
 
 (defn parse-eq-arg [^String arg-string]
-  (cond
-    (= \" (first arg-string))
-    (.substring arg-string 1 (dec (.length arg-string)))
-
-    (= \: (first arg-string))
+  (if (or (= \: (first arg-string)) (num? arg-string))
     arg-string
+    (compile-value arg-string)))
 
-    (num? arg-string)
-    arg-string
-
-    :else
-    (compile-filter-body arg-string)))
+(defn- lookup-eq-args [args context-map]
+  (map #(if (fn? %) (% context-map) %) args))
 
 (defn if-condition-fn
   "Compiles an if form into a function that takes a context-map, and returns true or false."
@@ -188,31 +252,27 @@
 
                   ; Do an equals comparison, for instance with a string comparison
                   (and (= 3 (count params)) (= (second params) "="))
-                  (let [[p1 _ p3] params]
+                  (let [[p1 _ p3] params
+                        args (mapv parse-eq-arg [p1 p3])]
                     (fn [context-map]
-                      (let [lookup-if-needed (fn [arg] (if (fn? arg)
-                                                         (arg context-map)
-                                                         arg))
-                            a                (lookup-if-needed (parse-eq-arg p1))
-                            b                (lookup-if-needed (parse-eq-arg p3))]
-                        (if (and (num? a) (num? b))
-                          ; Special case for when both are numbers -
-                          ; since we want 2 = 2.0 to be true and in clojure (= 2 2.0) => false
-                          (== (parse-double-value a)
-                              (parse-double-value b))
-                          (= a b)))))
+                      (let [values (lookup-eq-args args context-map)]
+                        (or (apply equal-values? values)
+                            (apply equal-numbers? values)))))
 
                   ; it has to be a numeric expression like 1 > 2
                   (= 3 (count params))
                   (let [[p1 p2 p3] params]
-                    (numeric-expression-evaluation (parse-numeric-params p1 p2 p3))))]
+                    (numeric-expression-evaluation (parse-numeric-params p1 p2 p3)))
+
+                  :else
+                  (throw (invalid-args "if" (if negate (cons "not" params) params))))]
     (if negate
       (fn if-cond-fn-negated [context-map] (not (if-result (eval-fn context-map))))
       (fn if-cond-fn [context-map] (if-result (eval-fn context-map))))))
 
 (defn compare-tag [args comparator render success failure]
   (fn [context-map]
-    (let [condition (apply comparator (map #(if (fn? %) (% context-map) %) args))]
+    (let [condition (apply comparator (lookup-eq-args args context-map))]
       (render-if render context-map condition success failure))))
 
 (defn if-handler [params tag-content render rdr]
@@ -235,9 +295,9 @@
                         ; Unnest the elifs
                         (flatten)
                         ; Compile the args into a test function
-                        (map (fn [{args :args content :content}]
-                               {:test    (if-condition-fn args)
-                                :content content})))]
+                        (mapv (fn [{args :args content :content}]
+                                {:test    (compile-later if-condition-fn args)
+                                 :content content})))]
 
     ; Returns anonymous fn that will expect runtime context-map. (Separate from compile-time).
     (fn render-if [context-map]
@@ -251,14 +311,16 @@
 
 
 (defn ifequal-handler [args tag-content render rdr]
+  (check-args "ifequal" args)
   (let [{:keys [ifequal else]} (tag-content rdr :ifequal :else :endifequal)
         args (parse-eq-args args)]
-    (compare-tag args = render ifequal else)))
+    (compare-tag args equal-values? render ifequal else)))
 
 (defn ifunequal-handler [args tag-content render rdr]
+  (check-args "ifunequal" args)
   (let [{:keys [ifunequal else]} (tag-content rdr :ifunequal :else :endifunequal)
         args (parse-eq-args args)]
-    (compare-tag args not= render ifunequal else)))
+    (compare-tag args (complement equal-values?) render ifunequal else)))
 
 (defn block-handler [args tag-content render rdr]
   (let [content (get-in (tag-content rdr :block :endblock) [:block :content])]
@@ -270,9 +332,8 @@
                                (if (= \\ (first val))
                                  (if (str/includes? val ".")
                                    (parse-double-value (subs val 1))
-                                   (Integer/parseInt (subs val 1)))
-                                 (let [accessor (parse-accessor val)]
-                                   (get-in context-map accessor)))) args))]
+                                   (Long/parseLong (subs val 1)))
+                                 (reduce get-accessor context-map (parse-accessor val)))) args))]
       ;; a single argument is returned by reduce as is, so it may not be a number
       (if (number? sum) sum (escape-html sum)))))
 
@@ -286,10 +347,11 @@
       (render (filter (partial instance? selmer.node.TextNode) content) {}))))
 
 (defn first-of-handler [args _ _ _]
-  (let [args (map compile-filter-body args)]
+  (let [; false has to be left out before it's converted to the string "false"
+        args (mapv #(compile-later compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x))) args)]
     (fn [context-map]
-      (let [first-true (->> args (map #(% context-map)) (remove empty?) (drop-while false?) first)]
-        (or first-true "")))))
+      (or (some #(text (not-blank (% context-map))) args)
+          ""))))
 
 (defn read-verbatim [rdr]
   (first (read-until-tag rdr "endverbatim")))
@@ -300,10 +362,9 @@
 
 (defn compile-args [args]
   (when-not (even? (count args))
-    (throw (ex-info (str "invalid arguments passed to 'with' tag: " args)
-                    {:args args})))
-  (for [[id value] (partition 2 args)]
-    [(map keyword (str/split id #"\.")) (compile-filter-body value false)]))
+    (throw (invalid-args "with" args)))
+  (vec (for [[id value] (partition 2 args)]
+         [(parse-accessor id) (compile-later compile-filter-body value false)])))
 
 (defn- compile-args-namespaced
   "Like compile-args but namespaces keys under selmer/ to avoid conflicts with user context."
@@ -311,8 +372,8 @@
   (when-not (even? (count args))
     (throw (ex-info (str "invalid arguments passed to tag: " args)
                     {:args args})))
-  (for [[id value] (partition 2 args)]
-    [(map #(keyword "selmer" %) (str/split id #"\.")) (compile-filter-body value false)]))
+  (vec (for [[id value] (partition 2 args)]
+         [(map #(keyword "selmer" %) (str/split id #"\.")) (compile-later compile-filter-body value false)])))
 
 (defn with-handler [args tag-content render rdr]
   (let [content (get-in (tag-content rdr :with :endwith) [:with :content])
@@ -323,7 +384,7 @@
       (render content
               (reduce
                (fn [context-map [k v]]
-                  (assoc-in context-map k (v context-map)))
+                  (assoc-accessor context-map k (v context-map)))
                 context-map args)))))
 
 (defn- build-uri-for-script-or-style-tag
@@ -331,14 +392,8 @@
   and context map. Returns string - new URI built with value of
   `selmer/context` context parameter in mind. `uri` can be a string literal or
   name of context parameter (filters also supported)."
-  [^String uri {context :selmer/context :as context-map}]
-  (let [literal? (and (.startsWith uri "\"") (.endsWith uri "\""))
-        uri
-                 (if literal?
-                   (.replace uri "\"" "")                   ; case of {% style "/css/foo.css" %}
-                   (-> uri                                  ; case of {% style context-param|some-filter:arg1:arg2 %}
-                       (compile-filter-body)
-                       (apply [context-map])))
+  [uri {context :selmer/context :as context-map}]
+  (let [uri     ((compile-filter-body uri) context-map)
         uri-str (str (escape-html context) uri)]
     (if-let [[_ initial-slashes the-rest] (re-matches #"^(/+)(.*)" uri-str)]
       (let [^String rest-part (or the-rest "")]
@@ -361,17 +416,17 @@
   deprecated. Please use `:selmer/async` and `:selmer/defer` instead to avoid
   conflicts with your own context data. The `:type` key is no longer supported
   in the context map; use `:selmer/type` instead."
-  [[^String uri & args] _ _ _]
+  [[^String uri & args :as all-args] _ _ _]
+  (check-args "script" all-args)
   (let [args
         (->> args
-             (mapcat #(.split ^String % "="))
-             (remove #{"="})
+             tokenize-tag-args
              (compile-args-namespaced))]
     (fn [context-map]
       (let [args
                          (reduce
                            (fn [context-map [k v]]
-                             (assoc-in context-map k (v context-map)))
+                             (assoc-accessor context-map k (v context-map)))
                            context-map
                            args)
             async-attr   (when (if (contains? args :selmer/async)
@@ -392,20 +447,24 @@
   attribute is built accounting value of `selmer/context` context parameter and
   `uri` can be a string literal or name of context parameter (filters also
   supported)."
-  [[^String uri] _ _ _]
+  [[^String uri :as args] _ _ _]
+  (check-args "style" args)
   (fn [context-map]
     (let [href-attr-val (build-uri-for-script-or-style-tag uri context-map)]
       (str "<link href=\"" href-attr-val "\" rel=\"stylesheet\" type=\"text/css\" />"))))
 
+;; An atom with the position of each cycle tag in the template that's being rendered.
+(def ^:dynamic *cycle-positions* nil)
+
 (defn cycle-handler [args _ _ _]
-  (let [fields (vec args)
-        length (dec (count fields))
-        i      (int-array [0])]
+  (check-args "cycle" args)
+  (let [fields    (vec args)
+        id        (Object.)
+        ;; for a tag that's rendered without render-template
+        positions (atom {})]
     (fn [_]
-      (let [cur-i (aget i 0)
-            val   (fields cur-i)]
-        (aset i 0 (if (< cur-i length) (inc cur-i) 0))
-        val))))
+      (let [position (get (swap! (or *cycle-positions* positions) update id (fnil inc -1)) id)]
+        (fields (mod position (count fields)))))))
 
 (defn safe-handler [args tag-content render rdr]
   (let [content (get-in (tag-content rdr :safe :endsafe) [:safe :content])]
@@ -546,6 +605,35 @@
     :safe :endsafe
     :comment :endcomment
     :verbatim :endverbatim})
+
+(defn- if-operands
+  "Returns the args of an if tag that are values. Words like any can be a variable
+  too, so it depends on where they are. See if-condition-fn."
+  [args]
+  (let [[arg & more :as args] (if (= "not" (first args)) (rest args) args)]
+    (cond
+      (and more (#{"any" "all"} arg)) more
+      (= 3 (count args))              (take-nth 2 args)
+      :else                           args)))
+
+(defn variable-args
+  "Returns the args of a tag that it can look up in the context map. The rest are
+  names, text and options that only mean something to the tag. The args of for and
+  with aren't here, since they also set variables."
+  [{:keys [tag-name args]}]
+  (case tag-name
+    (:if :elif)                         (if-operands args)
+    (:ifequal :ifunequal :firstof :sum) args
+    :style                              (take 1 args)
+    :script                             (cons (first args)
+                                              (map second (partition 2 (tokenize-tag-args (rest args)))))
+    ;; It's not known what a custom tag does with its args, so they could all be
+    ;; variables, except for operators. They can also look like foo=bar or @bar.
+    (when-not (built-in-tags tag-name)
+      (->> args
+           (remove #(re-matches #"not|any|all|[^\p{L}\p{N}_]+" %))
+           (mapcat arg-values)
+           (map #(str/replace % #"^([\w:.-]+=)?@?" ""))))))
 
 ;;helpers for custom tag definition
 (defn render-tags [context-map tags]

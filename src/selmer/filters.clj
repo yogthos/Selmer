@@ -89,6 +89,18 @@ map. The rest of the arguments are optional and are always strings."
         (catch NumberFormatException _
           (Double/parseDouble value))))))
 
+(defn- ->text
+  "Converts an argument of a filter that has to be text. One from the context map can be a
+  number, but a filter like replace also takes a pattern."
+  [x]
+  (if (number? x) (str x) x))
+
+(defn- ->long
+  "Converts an argument of a filter. It's a string when it's written in the template, but
+  one from the context map can be a number already."
+  [x]
+  (if (number? x) x (Long/parseLong (s/trim (str x)))))
+
 ;;; Used in filters when we are expecting a collection but instead got nil or a number
 ;;; or something else just as useless.
 ;;; Some clojure functions silently do the wrong thing when given invalid arguments. This
@@ -218,7 +230,7 @@ map. The rest of the arguments are optional and are always strings."
             :center
             (fn [s w]
               (let [s (str s)
-                    w (Long/valueOf (s/trim w))
+                    w (->long w)
                     c (count s)
                     l (Math/ceil (/ (- w c) 2))
                     r (Math/floor (/ (- w c) 2))]
@@ -314,8 +326,7 @@ map. The rest of the arguments are optional and are always strings."
             :get-digit
             (fn [n i]
               (let [nv (vec (str n))
-                    i  (Long/valueOf ^String i)
-                    i  (- (count nv) i)]
+                    i  (- (count nv) (->long i))]
                 (if (or (< i 0) (>= i (count nv)))
                   n
                   (let [d (nv i)]
@@ -372,22 +383,20 @@ map. The rest of the arguments are optional and are always strings."
             (fn [coll n]
               (when-not (nil? coll)
                 (throw-when-expecting-seqable coll))
-              (let [n (Long/valueOf ^String n)]
-                [:safe (= n (count coll))]))
+              [:safe (== (->long n) (count coll))])
 
             :count-is
             (fn [coll n]
               (when-not (nil? coll)
                 (throw-when-expecting-seqable coll))
-              (let [n (Long/valueOf ^String n)]
-                [:safe (= n (count coll))]))
+              [:safe (== (->long n) (count coll))])
 
             ;;; Single newlines become <br />, double newlines mean new paragraph
             :linebreaks
             (adds-html
              (fn [s]
                (let [s  (str s)
-                     br (s/replace s #"\n" "<br />")
+                     br (s/replace s #"\r?\n" "<br />")
                      p  (s/replace br #"<br /><br />" "</p><p>")
                      c  (s/replace p #"<p>$" "")]
                  (if (re-seq #"</p>$" c)
@@ -398,7 +407,7 @@ map. The rest of the arguments are optional and are always strings."
             (adds-html
              (fn [s]
                (let [s (str s)]
-                 (s/replace s #"\n" "<br />"))))
+                 (s/replace s #"\r?\n" "<br />"))))
 
             ;;; Display text with line numbers
             :linenumbers
@@ -417,18 +426,17 @@ map. The rest of the arguments are optional and are always strings."
 
             :range
             (fn [end & [start step]]
-              (let [->long (fn [s] (if (number? s) s (Long/parseLong s)))]
-                (cond
-                  step  (range (->long start) (->long end) (->long step))
-                  start (range (->long start) (->long end))
-                  :else (range (->long end)))))
+              (cond
+                step  (range (->long start) (->long end) (->long step))
+                start (range (->long start) (->long end))
+                :else (range (->long end))))
 
             ;;; Turns the to-remove string into a set of chars
             ;;; That are removed from the context string
             :remove
             (fn [s to-remove]
               (let [s         (str s)
-                    to-remove (set to-remove)]
+                    to-remove (set (->text to-remove))]
                 (apply str (remove to-remove s))))
 
             ;;; Use like the following:
@@ -453,7 +461,8 @@ map. The rest of the arguments are optional and are always strings."
 
             ;;; Do not escape html
             :safe
-            (fn [s] [:safe s])
+            ;; the metadata tells it apart from a list that happens to be [:safe s]
+            (fn [s] (with-meta [:safe s] {:selmer/safe true}))
 
             :urlescape
             (fn [s] (java.net.URLEncoder/encode s))
@@ -505,7 +514,7 @@ map. The rest of the arguments are optional and are always strings."
 
             :replace
             (fn [s s-search s-replace]
-              (clojure.string/replace ^String s ^String s-search ^String s-replace))
+              (s/replace s (->text s-search) (->text s-replace)))
 
             ;;; Remove tags
             ;;; Use like {{ value|remove-tags:b:span }}

@@ -5,7 +5,7 @@
             [selmer.tags :refer :all]
             [selmer.filters :refer :all :exclude [add-filter!]]
             [selmer.parser :refer :all]
-            [selmer.temp-files :refer [render-files]]
+            [selmer.temp-files :refer [render-files with-files]]
             [selmer.template-parser :refer :all]
             [selmer.util :refer :all]
             [clojure.java.io :as io]
@@ -26,6 +26,118 @@
   (is (= "Expected closing delimiter: {{blah|safe|woot"
          (try (render "{{blah|safe|woot" {:blah "woot"})
               (catch java.io.EOFException ex (.getMessage ex))))))
+
+(deftest errors-in-each-render-test
+  (letfn [(render-twice [s context-map]
+            (let [template (parse parse-input (StringReader. s))]
+              (vec (repeatedly 2 #(try (render-template template context-map)
+                                       (catch Exception e [:error (.getMessage e)]))))))]
+    (testing "a filter that doesn't exist"
+      (are [s] (= (repeat 2 [:error "No filter defined with the name 'nope'"])
+                  (render-twice s {:x "<b>" :y true :xs [1 2]}))
+        "{{x|nope}}"
+        "{{x|upper|nope}}"
+        "{{\"foo\"|nope}}"
+        "{% safe %}{{x|nope}}{% endsafe %}"
+        "{% if x|nope %}a{% endif %}"
+        "{% if any x|nope y %}a{% endif %}"
+        "{% if all x|nope y %}a{% endif %}"
+        "{% if x|nope = 5 %}a{% endif %}"
+        "{% if x|nope > 5 %}a{% endif %}"
+        "{% ifequal x|nope y %}a{% endifequal %}"
+        "{% ifunequal x|nope y %}a{% endifunequal %}"
+        "{% firstof x|nope y %}"
+        "{% with z=x|nope %}{{z}}{% endwith %}"
+        "{% script x async=y|nope %}"
+        "{% for z in xs|nope %}{{z}}{% endfor %}"))
+    (testing "an operator that doesn't exist"
+      (are [s] (= (repeat 2 [:error "Unrecognized operator in 'if' statement: !="])
+                  (render-twice s {:x 4}))
+        "{% if x != 5 %}a{% else %}b{% endif %}"
+        "{% if not x != 5 %}a{% else %}b{% endif %}"
+        "{% if y %}a{% elif x != 5 %}b{% else %}c{% endif %}"))
+    (testing "args that aren't a condition"
+      (are [args s] (= (repeat 2 [:error (str "invalid arguments passed to 'if' tag: " args)])
+                       (render-twice s {:x 1 :y 2}))
+        []                              "{% if %}a{% endif %}"
+        ["not"]                         "{% if not %}a{% endif %}"
+        ["x" "y"]                       "{% if x y %}a{% endif %}"
+        ["not" "x" "y"]                 "{% if not x y %}a{% endif %}"
+        ["x" "=" "1" "and" "y" "=" "2"] "{% if x = 1 and y = 2 %}a{% endif %}"
+        ["x" "or" "y" "or" "z"]         "{% if z %}a{% elif x or y or z %}b{% endif %}"))
+    (testing "a filter without a value"
+      (are [s] (every? vector? (render-twice s {:x 4}))
+        "{% if | %}a{% endif %}"
+        "{% if all x | %}a{% endif %}"
+        "{% if any y | x %}a{% endif %}"
+        "{% ifequal x | %}a{% endifequal %}"
+        "{% firstof y | x %}"
+        "{% with y=| %}{{y}}{% endwith %}"
+        "{% script x async=| %}"))
+    (testing "it's not an error when it isn't used"
+      (are [expected s] (= [expected expected] (render-twice s {:x 4}))
+        "a" "{% if x %}a{% elif x != 5 %}b{% endif %}"
+        "a" "{% if x %}a{% else %}{{x|nope}}{% endif %}"
+        "a" "{% if any x y|nope %}a{% endif %}"
+        "4" "{% firstof x | y|nope %}"))
+    (testing "a filter that's added after the first render"
+      (let [template (parse parse-input (StringReader. "{{x|added-later}}"))]
+        (is (thrown-with-msg? Exception #"No filter defined with the name 'added-later'"
+                              (render-template template {:x "a"})))
+        (try
+          (add-filter! :added-later #(str % "!"))
+          (is (= "a!" (render-template template {:x "a"})))
+          (finally
+            (remove-filter! :added-later)))))
+    (testing "the data of the error"
+      (is (= {:filter-name "nope"}
+             (try (render "{{x|nope}}" {:x 1})
+                  (catch Exception e (ex-data e))))))))
+
+(deftest for-tag-without-items
+  (are [args s] (= (str "invalid arguments passed to 'for' tag: " args)
+                   (try (render s {:xs [1]})
+                        (catch Exception e (.getMessage e))))
+    []              "{% for %}a{% endfor %}"
+    ["x"]           "{% for x %}a{% endfor %}"
+    ["x" "in"]      "{% for x in %}a{% endfor %}"
+    ["x" "xs"]      "{% for x xs %}a{% endfor %}"
+    ["x" "of" "xs"] "{% for x of xs %}a{% endfor %}"))
+
+(deftest variable-tag-without-a-variable
+  (are [s] (thrown-with-msg? Exception #"No variable supplied for the tag \{\{\}\}" (render s {}))
+    "{{}}"
+    "{{ }}"
+    "<b style={{}}>"
+    "{% if x %}{{\n}}{% endif %}")
+  (testing "in a file"
+    (is (thrown-with-msg? Exception #"No variable supplied for the tag \{\{\}\} on line 2 for template"
+                          (render-files {"main.txt" "a\n{{}}"} {})))))
+
+(deftest tags-without-args
+  (are [tag s] (= (str "invalid arguments passed to '" tag "' tag: []")
+                  (try (render s {})
+                       (catch Exception e (.getMessage e))))
+    "script"    "{% script %}"
+    "style"     "{% style %}"
+    "cycle"     "{% cycle %}"
+    "ifequal"   "{% ifequal %}a{% endifequal %}"
+    "ifunequal" "{% ifunequal %}a{% endifunequal %}")
+  (are [s] (thrown-with-msg? Exception #"No template supplied for the tag \{% (include|embed|extends) %\}"
+                             (render s {}))
+    "{% include %}"
+    "{% include \"\" %}"
+    "{% embed %}{% endembed %}"
+    "{% extends %}"
+    "{% extends \"\" %}"))
+
+(deftest extends-without-quotes
+  (are [tag] (= "<1>" (render-files {"main.txt" (str tag "{% block a %}1{% endblock %}")
+                                     "base.txt" "<{% block a %}{% endblock %}>"}
+                                    {}))
+    "{% extends \"base.txt\" %}"
+    "{% extends 'base.txt' %}"
+    "{% extends base.txt %}"))
 
 (deftest custom-handler-test
   (let [handler (tag-handler
@@ -52,6 +164,57 @@
   (is (= "TEMP_ARG1_ARG2" (render "{% temp arg1 arg2 %}" {})))
   (remove-tag! :temp)
   (is (thrown? Exception (render "{% temp arg1 arg2 %}" {}))))
+
+(deftest custom-tag-args
+  (let [args (fn [template & [opts]]
+               (let [args    (atom nil)
+                     handler (tag-handler (fn [tag-args _] (reset! args tag-args) "") :args)]
+                 (render template {} (merge {:custom-tags {:args handler}} opts))
+                 @args))]
+    (testing "variables are passed as they are"
+      (are [expected template] (= expected (args template))
+        nil                          "{% args %}"
+        ["x" "\"a b\"" "@y"]         "{% args x \"a b\" @y %}"
+        ["{{x}}" "y"]                "{% args {{x}} y %}"
+        ["{{ x }}" "y"]              "{% args {{ x }} y %}"
+        ["{{ x | upper }}"]          "{% args {{ x | upper }} %}"
+        ["{{ x|default:\"a  b\" }}"] "{% args {{ x|default:\"a  b\" }} %}"
+        ["a{{ x }}b{{ y }}" "c"]     "{% args a{{ x }}b{{ y }} c %}"
+        ["{{\n x\n}}"]               "{% args {{\n x\n}} %}"))
+    (testing "braces that aren't a variable"
+      (are [expected template] (= expected (args template))
+        ["\"{{\"" "x" "\"}}\""] "{% args \"{{\" x \"}}\" %}"
+        ["{{" "x"]             "{% args {{ x %}"))
+    (testing "other delimiters"
+      (is (= ["[{ x }]" "{{" "x" "}}"]
+             (args "[% args [{ x }] {{ x }} %]" {:tag-open \[ :tag-close \]})))))
+  (testing "args of the tags inside of a block"
+    (is (= "{{ x }}"
+           (render "{% outer %}a{% inner {{ x }} %}b{% endouter %}" {}
+                   {:custom-tags {:outer (tag-handler (fn [_ _ content] (-> content :inner :args first))
+                                                      :outer :inner :endouter)}}))))
+  (testing "args of built-in tags are still separated by whitespace"
+    (is (= "1" (render "{% firstof {{ x }} {{ y }} %}" {:y 1})))
+    (is (thrown-with-msg? Exception #"Unrecognized operator in 'if' statement: x"
+                          (render "{% if {{ x }} %}a{% endif %}" {:x 1})))))
+
+(deftest custom-tag-args-validation
+  (let [opts   {:custom-tags {:resolve (tag-handler (fn [args context-map]
+                                                      (string/join "," (map #(resolve-arg % context-map) args)))
+                                                    :resolve)}}
+        render #(render-files {"main.txt" %} {:x "a|b"} opts)]
+    (testing "filters in the variables"
+      (is (= "A|B,a|b,A|B" (render "{% resolve {{x|upper}} {{ x }} {{ x|upper }} %}")))
+      (is (thrown-with-msg? Exception #"Unrecognized filter x\|nope found inside the tag \{% resolve \{\{ x\|nope \}\} %\} on line 2"
+                            (render "\n{% resolve {{ x|nope }} %}"))))
+    (testing "pipes inside of quotes aren't filters"
+      (are [expected template] (= expected (render template))
+        "c|d" "{% resolve \"c|d\" %}"
+        "c|d" "{{y|default:\"c|d\"}}"
+        "yes" "{% if x = \"a|b\" %}yes{% endif %}"
+        "yes" "{% ifequal x \"a|b\" %}yes{% endifequal %}")
+      (is (thrown-with-msg? Exception #"Unrecognized filter"
+                            (render "{{y|default:\"c|d\"|nope}}"))))))
 
 (deftest tag-can-have-filter-args
   ;; #285: this threw a malformed tag arguments exception:
@@ -277,6 +440,29 @@
                         "inc.txt"  "<{{x}}>"}
                        {}))))
 
+(deftest include-with-special-characters-in-a-value
+  (are [expected value]
+       (= [expected expected]
+          (for [tag ["{% include \"inc.txt\" with x=VALUE y=\"z\" %}"
+                     "{% embed \"inc.txt\" with x=VALUE y=\"z\" %}{% endembed %}"]]
+            (render-files {"main.txt" (string/replace tag "VALUE" value)
+                           "inc.txt"  "<{{x|safe}}>{{y}}"}
+                          {:n 5})))
+    "<50%>z"        "\"50%\""
+    "<50% off>z"    "\"50% off\""
+    "<%>z"          "\"%\""
+    "<5%>z"         "n|add:\"%\""
+    "<\\d+>z"       "\"\\d+\""
+    "<C:\\a\\b%>z"  "\"C:\\a\\b%\"")
+  (testing "backslashes in the path"
+    (is (= "12" (render "{% include \"templates\\my-include-child.html\" %}" {:foo 1 :bar 2})))))
+
+(deftest block-names-with-a-percent-sign
+  (is (= "<a><child>"
+         (render-files {"base.txt" "<{% block %1 %}a{% endblock %}><{% block %2 %}b{% endblock %}>"
+                        "main.txt" "{% extends \"base.txt\" %}{% block %2 %}child{% endblock %}"}
+                       {}))))
+
 (deftest include-that-ends-with-an-opening-brace
   (is (= "{1}"
          (render-files {"main.txt" "{% include \"inc.txt\" %}{{x}}}"
@@ -443,7 +629,17 @@
 
 
 (deftest test-firstof
-  (is (= "x" (render "{% firstof var1 var2 var3 %}" {:var2 "x" :var3 "not me"}))))
+  (is (= "x" (render "{% firstof var1 var2 var3 %}" {:var2 "x" :var3 "not me"})))
+  (testing "values that are false"
+    (is (= "x" (render "{% firstof var1 var2 var3 %}" {:var1 false :var2 "" :var3 "x"})))
+    (is (= "false" (render "{% firstof var1 \"false\" %}" {:var1 false})))
+    (is (= "" (render "{% firstof var1 var2 %}" {:var1 false}))))
+  (testing "escaping"
+    (is (= "&lt;b&gt;" (render "{% firstof var1 %}" {:var1 "<b>"})))
+    (is (= "<b>"
+           (render "{% firstof var1|safe %}" {:var1 "<b>"})
+           (render "{% safe %}{% firstof var1 %}{% endsafe %}" {:var1 "<b>"})
+           (render "{% firstof var1 \"<b>\" %}" {})))))
 
 
 (deftest test-verbatim
@@ -480,6 +676,14 @@
   (is
    (= "1+1=2"
       (render "{% with math.math=\"1+1=2\" %}{{ math.math }}{% endwith %}" {}))))
+
+(deftest with-args-test
+  (testing "names are the same as in a variable"
+    (is (= "1" (render "{% with foo.0=1 %}{{foo.0}}{% endwith %}" {})))
+    (is (= "16" (render "{% with foo.0=1 %}{{foo.0}}{{foo.1}}{% endwith %}" {:foo [5 6]})))
+    (is (= "12" (render "{% with foo..bar=1 foo..bar/baz=2 %}{{foo..bar}}{{foo..bar/baz}}{% endwith %}" {}))))
+  (testing "no args"
+    (is (= "foo" (render "{% with %}foo{% endwith %}" {})))))
 
 (deftest test-for
   (is
@@ -564,6 +768,46 @@
         "{% for m in thing|sort-by:@sort-key %}{{m.name}}{% endfor %}"
         {:sort-key :name :thing [{:name "bar"} {:name "foo"} {:name "baz"}]}))))
 
+(deftest for-args-test
+  (add-filter! :split-on (fn [s separator]
+                           (clojure.string/split s (if (= "," separator) #"," #"\|"))))
+  (testing "delimiters in doublequotes"
+    (are [expected template] (= expected (render template {:x "a,b|c"}))
+      "[a][,][b]" "{% for y in \"a,b\" %}[{{y}}]{% endfor %}"
+      "[a][|][b]" "{% for y in \"a|b\" %}[{{y}}]{% endfor %}"
+      "[a][b|c]"  "{% for y in x|split-on:\",\" %}[{{y}}]{% endfor %}"
+      "[a,b][c]"  "{% for y in x|split-on:\"|\" %}[{{y}}]{% endfor %}"
+      "[c]"       "{% for y in x|split-on:\"|\"|drop:1 %}[{{y}}]{% endfor %}"))
+  (remove-filter! :split-on)
+  (testing "each filter gets the result of the one in front of it"
+    (are [template] (= "[2]" (render template {:xs [1 2 3], :foo {:xs [1 2 3]}, :foo.bar/xs [1 2 3]}))
+      "{% for x in xs|take:2|drop:1 %}[{{x}}]{% endfor %}"
+      "{% for x in foo.xs|take:2|drop:1 %}[{{x}}]{% endfor %}"
+      "{% for x in foo..bar/xs|take:2|drop:1 %}[{{x}}]{% endfor %}"))
+  (testing "names are separated by commas"
+    (are [template] (= "12;34;" (render template {:xs [[1 2] [3 4]]}))
+      "{% for a,b in xs %}{{a}}{{b}};{% endfor %}"
+      "{% for a, b in xs %}{{a}}{{b}};{% endfor %}"
+      "{% for a ,b in xs %}{{a}}{{b}};{% endfor %}"
+      "{% for a , b in xs %}{{a}}{{b}};{% endfor %}"))
+  (testing "a name without a value isn't looked up outside of the loop"
+    (is (= "12;3;;" (render "{% for a,b in xs %}{{a}}{{b}};{% endfor %}" {:xs [[1 2] [3] nil] :a "a" :b "b"}))))
+  (testing "items that are marked as safe"
+    (are [template] (= "[1][2]" (render template {:xs [1 2]}))
+      "{% for x in xs|safe %}[{{x}}]{% endfor %}"
+      "{% with ys=xs|safe %}{% for x in ys %}[{{x}}]{% endfor %}{% endwith %}"))
+  (testing "errors have the filters that are in the template"
+    (is (thrown-with-msg? Exception #"'foo\.x\|default:5\|take:2' and filter 'take:2'"
+                          (render "{% for x in foo.x|default:5|take:2 %}{{x}}{% endfor %}" {:foo {:x 1}}))))
+  (testing "a list that only looks like something that is marked as safe"
+    (are [expected xs]
+         (= expected
+            (render "{% for x in xs %}[{{x}}]{% endfor %}" {:xs xs})
+            (render "{% for x in ys|default:@xs %}[{{x}}]{% endfor %}" {:xs xs :ys false}))
+      "[:safe][:draft]" [:safe :draft]
+      "[:safe][draft]"  [:safe "draft"]
+      "[:safe][[1 2]]"  [:safe [1 2]])))
+
 (deftest nested-for-test
   (is
     (= (fix-line-sep "<html>\n<body>\n<ul>\n\n\t<li>\n\t\n\ttest\n\t\n\t</li>\n\n\t<li>\n\t\n\ttest1\n\t\n\t</li>\n \n</ul>\n</body>\n</html>")
@@ -624,6 +868,21 @@
    (= "<link href=\"css/screen.css\" rel=\"stylesheet\" type=\"text/css\" />"
       (render "{% style path %}" {:path "css/screen.css"}))))
 
+(deftest script-style-quoted-uri
+  (are [uri s] (= [(str "<script src=\"" uri "\" type=\"application/javascript\"></script>")
+                   (str "<link href=\"" uri "\" rel=\"stylesheet\" type=\"text/css\" />")]
+                  [(render (str "{% script " s " %}") {:v "?x&y"})
+                   (render (str "{% style " s " %}") {:v "?x&y"})])
+    "/A"         "\"/a\"|upper"
+    "/a"         "\"/a\"|default:\"/b\""
+    "/a-1"       "\"/a\"|add:\"-1\""
+    "/A-1"       "\"/a\"|upper|add:\"-1\""
+    "/a?x&amp;y" "\"/a\"|add:@v"
+    "/a?x&y"     "\"/a?x&y\""
+    "/a|b"       "\"/a|b\""
+    "/a b"       "\"/a b\""
+    ""           "\"\""))
+
 (deftest script-async
   (is
     (= "<script async src=\"/js/site.js\" type=\"application/javascript\"></script>"
@@ -659,6 +918,16 @@
   (is
     (= "<script src=\"/js/site.js\" type=\"application/javascript\"></script>"
        (render "{% script \"/js/site.js\" %}" {}))))
+
+(deftest script-args
+  (testing "delimiters in doublequotes"
+    (is (= "<script src=\"/a.js\" type=\"text/javascript; charset=utf-8\"></script>"
+           (render "{% script \"/a.js\" type=\"text/javascript; charset=utf-8\" %}" {})))
+    (is (= "<script async src=\"/a.js\" type=\"a=b\"></script>"
+           (render "{% script \"/a.js\" async = 1 type=t|default:\"a=b\" %}" {}))))
+  (testing "error for an arg without a value"
+    (is (thrown-with-msg? Exception #"invalid arguments passed to tag: \[\"async\"\]"
+                          (render "{% script \"/a.js\" async %}" {})))))
 
 ;; Tests for namespaced keys (issue #325)
 (deftest script-namespaced-async
@@ -738,6 +1007,21 @@
     (is (str/includes? (str sw) "DEPRECATION WARNING"))
     (is (str/includes? (str sw) ":selmer/async"))))
 
+(deftest cycle-state-test
+  (let [template (parse parse-input (java.io.StringReader. "{% for x in xs %}{% cycle a b %}{% endfor %}{% cycle c d %}"))
+        render   #(render-template template {:xs [1 2 3]})]
+    (testing "each render starts with the first value"
+      (is (= ["abac" "abac" "abac"] (repeatedly 3 render))))
+    (testing "renders at the same time don't share the position"
+      (is (= ["abac"] (distinct (pmap (fn [_] (render)) (range 500)))))))
+  (testing "files that are cached"
+    (with-files {"cycle.html" "{% for x in xs %}{% cycle a b %}{% endfor %}"}
+      (fn [opts]
+        (is (= ["aba" "aba"] (repeatedly 2 #(render-file "cycle.html" {:xs [1 2 3]} opts)))))))
+  (testing "the position is kept in nested loops and in the content of other tags"
+    (is (= "aba;bab;" (render "{% for x in xs %}{% for y in ys %}{% cycle a b %}{% endfor %};{% endfor %}" {:xs [1 2] :ys [1 2 3]})))
+    (is (= "aba" (render "{% for x in xs %}{% if x %}{% with y=x %}{% cycle a b %}{% endwith %}{% endif %}{% endfor %}" {:xs [1 2 3]})))))
+
 (deftest cycle-test
   (is
     (= "\"foo\"1\"bar\"2\"baz\"1\"foo\"2\"bar\"1"
@@ -794,7 +1078,13 @@
        (render "{% sum foo \\1.1 %}" {:foo 1.1})))
   (is
     (= "3"
-       (render "{% sum \\1 \\2 %}" {}))))
+       (render "{% sum \\1 \\2 %}" {})))
+  (is
+    (= "6"
+       (render "{% sum foo bar.baz %}" {"foo" 3 "bar" {"baz" 3}})) "keys can be strings")
+  (is
+    (= "3000000001"
+       (render "{% sum foo \\3000000000 %}" {:foo 1})) "the number doesn't have to fit into an int"))
 
 
 (deftest tag-info-test
@@ -1020,6 +1310,128 @@
   (is (= (render "{% ifunequal foo :bar %}foo{% endifunequal %}"
                  {:foo :foo})
          "foo")))
+
+(deftest compare-values-test
+  (testing "values that are escaped in the output"
+    (are [template] (= "yes" (render template {:x "it's <b>" :y "it's <b>"}))
+      "{% if x = y %}yes{% endif %}"
+      "{% if x = \"it's <b>\" %}yes{% endif %}"
+      "{% if \"IT'S <B>\" = x|upper %}yes{% endif %}"
+      "{% if x|safe = y %}yes{% endif %}"
+      "{% ifequal x \"it's <b>\" y %}yes{% endifequal %}"
+      "{% ifunequal x \"it's <b>\" %}no{% else %}yes{% endifunequal %}"))
+  (testing "strings with filters"
+    (are [template] (= "yes" (render template {:x "FOO"}))
+      "{% if x = \"foo\"|upper %}yes{% endif %}"
+      "{% if \"FOO\"|default:\"bar\" = x %}yes{% endif %}"
+      "{% ifequal x \"foo\"|upper %}yes{% endifequal %}"))
+  (testing "a safe tag only has an effect on the output"
+    (are [expected template]
+         (= expected
+            (render template {:n 5 :s "5" :k :foo :f false :b "<b>" :xs []})
+            (render (str "{% safe %}" template "{% endsafe %}") {:n 5 :s "5" :k :foo :f false :b "<b>" :xs []}))
+      "yes"   "{% if n = 5 %}yes{% endif %}"
+      "yes"   "{% if n = 5.0 %}yes{% endif %}"
+      "yes"   "{% if n = s %}yes{% endif %}"
+      "yes"   "{% if n|safe = 5 %}yes{% endif %}"
+      "yes"   "{% if n > 4 %}yes{% endif %}"
+      "yes"   "{% if n|safe > 4 %}yes{% endif %}"
+      "yes"   "{% if n <= s %}yes{% endif %}"
+      "yes"   "{% if k = :foo %}yes{% endif %}"
+      "yes"   "{% if f = \"false\" %}yes{% endif %}"
+      "yes"   "{% ifequal n 5 %}yes{% endifequal %}"
+      "yes"   "{% ifequal k :foo %}yes{% endifequal %}"
+      "yes"   "{% ifunequal n 5 %}no{% else %}yes{% endifunequal %}"
+      "yes"   "{% if not f %}yes{% endif %}"
+      "5"     "{% firstof x n %}"
+      "false" "{{f}}"
+      "false" "{{f|safe}}"
+      "false" "{{\"foo\"|empty?}}"))
+  (testing "an empty list in a safe tag is the same as a missing value"
+    (are [expected template]
+         (= expected (render (str "{% safe %}" template "{% endsafe %}") {:xs [] :y "y"}))
+      "y"  "{% firstof xs y %}"
+      "no" "{% if xs > 5 %}yes{% else %}no{% endif %}"
+      "no" "{% if xs <= xs %}yes{% else %}no{% endif %}")
+    (is (= "y" (render "{% firstof xs|safe y %}" {:xs [] :y "y"}))))
+  (testing "missing values and empty strings"
+    (are [expected template] (= expected (render template {:xs []}))
+      "yes" "{% if x = y %}yes{% endif %}"
+      "yes" "{% if x = y|safe %}yes{% endif %}"
+      "yes" "{% ifequal x|safe y %}yes{% endifequal %}"
+      "no"  "{% if x = \"\" %}yes{% else %}no{% endif %}"
+      "no"  "{% if x|safe = \"\" %}yes{% else %}no{% endif %}"
+      "yes" "{% if xs|first = \"\" %}yes{% endif %}"
+      "no"  "{% if x > 0 %}yes{% else %}no{% endif %}"
+      "no"  "{% if xs|first > 0 %}yes{% else %}no{% endif %}")
+    (are [context-map] (= "no" (render "{% if x > y %}yes{% else %}no{% endif %}" context-map))
+      {}
+      {:x 1}
+      {:y 1}
+      {:x 1 :y ""}))
+  (testing "numbers"
+    (are [expected x y] (= expected (render "{% if x = y %}yes{% else %}no{% endif %}" {:x x :y y}))
+      "yes" 2 2.0
+      "yes" 0.5 ".5"
+      "yes" 10000000 1.0E7
+      "yes" 0.00001 1.0E-5
+      "no"  "1E2" "100"
+      "no"  9007199254740993 9007199254740992
+      "no"  "9007199254740993" 9007199254740992)
+    (is (= "no" (render "{% if x = 9007199254740993 %}yes{% else %}no{% endif %}" {:x 9007199254740992})))
+    (is (= "yes" (render "{% if x > 1.0E-5 %}yes{% else %}no{% endif %}" {:x 1}))))
+  (testing "decimals and ratios"
+    (are [expected x y] (= expected (render "{% if x = y %}yes{% else %}no{% endif %}" {:x x :y y}))
+      "yes" 1E+2M 100
+      "yes" 1E+2M "100"
+      "yes" 0.0000001M "0.0000001"
+      "no"  1E+2M 101
+      "no"  "1E+2" 100
+      "yes" 1/2 0.5
+      "yes" 1/2 "0.50"
+      "yes" 1/3 1/3
+      "yes" 1/2 "1/2"
+      "no"  1/2 1)
+    (is (= "yes" (render "{% if x = 0.5 %}yes{% else %}no{% endif %}" {:x 1/2}))))
+  (testing "bigger and smaller numbers"
+    (are [expected x op y]
+         (= expected
+            (render (str "{% if x " op " y %}yes{% else %}no{% endif %}") {:x x :y y}))
+      "yes" 9007199254740993 ">" 9007199254740992
+      "yes" "9007199254740992" "<" "9007199254740993"
+      "no"  9007199254740992 ">=" 9007199254740993
+      "no"  9007199254740993 "<=" 9007199254740992
+      "yes" 9007199254740993 ">=" 9007199254740993
+      "yes" 9007199254740993 "<=" 9007199254740993
+      "yes" 1/2 ">" 1/3
+      "no"  1/2 "<" 0.5
+      "yes" 1/2 "<=" 0.5
+      "yes" 1E+2M ">" 99.5
+      "yes" 1 "<" Double/POSITIVE_INFINITY
+      "yes" Double/NEGATIVE_INFINITY "<" "-5"
+      "no"  1 "<" Double/NaN
+      "yes" " 6 " ">" 5
+      "yes" "+6" ">" 5
+      "yes" "1e3" ">" 999)
+    (are [expected s] (= expected (render (str "{% if " s " %}yes{% else %}no{% endif %}")
+                                          {:x 9007199254740993 :half 1/2}))
+      "yes" "x > 9007199254740992"
+      "yes" "9007199254740992 < x"
+      "no"  "x <= 9007199254740992"
+      "yes" "half > 0.3"
+      "yes" "0.3 < half")
+    (is (thrown? NumberFormatException (render "{% if x > 5 %}yes{% endif %}" {:x "foo"}))))
+  (testing "long strings of digits don't take a long time"
+    (let [digits (apply str (repeat 1000000 "7"))]
+      (are [expected x y]
+           (= expected (deref (future (render "{% if x = y %}yes{% else %}no{% endif %}" {:x x :y y})) 10000 "timeout"))
+        "yes" digits digits
+        "no"  digits 5
+        "no"  (str digits "x") 5
+        "no"  (str "5." digits) 5)))
+  (testing "collections"
+    (is (= "yes" (render "{% ifequal x y %}yes{% endifequal %}" {:x [1 2] :y '(1 2)})))
+    (is (= "no" (render "{% ifequal x y %}yes{% else %}no{% endifequal %}" {:x [1 2] :y [2 1]})))))
 
 (deftest safe-tag
   (is (= (render "{% safe %} {% if bar %}{% for i in y %} {{foo|upper}} {% endfor %}{%endif%} {% endsafe %}"
@@ -1247,6 +1659,20 @@
               "594a7eb539453e1ed7")
          (render "{{f|hash:\"sha512\"}}" {:f "foo"}))))
 
+(deftest filter-hash-leading-zero
+  (are [expected algorithm s] (= expected (render "{{s|hash:@algorithm}}" {:s s :algorithm algorithm}))
+    "02e74f10e0327ad868d138f2b4fdd6f0" "md5" "27"
+    "0ade7c2cf97f75d009975f4d720d1fa6c19f4897" "sha" "9"
+    "0b918943df0962bc7a1824c0555a389347b4febdc7cf9d1254406d80ce44e3f9" "sha256" "39"
+    (str "09ee1a81249288b3f4db15eb47a53147d9700e93e0e26ac7"
+         "3c28e7d4ee2dbe3f996b401ac3dd238b6f06b8e0cae2fc9e") "sha384" "14"
+    (str "06df05371981a237d0ed11472fae7c94c9ac0eff1d05413516710d17b10a4fb6"
+         "f4517bda4a695f02d0a73dd4db543b4653df28f5d09dab86f92ffb9b86d01e25") "sha512" "5"))
+
+(deftest filter-hash-non-ascii
+  (is (= "66ddcd97cfdeabb2f6fb8a999b4bc76f" (render "{{s|hash:md5}}" {:s "\u00e9"}))
+      "it's the hash of the text in UTF-8"))
+
 (deftest filter-hash-invalid-hash
   (is (thrown? Exception (render "{{f|hash:\"foo\"}}" {:f "foo"}))))
 
@@ -1434,7 +1860,103 @@
   (is (= "@foo"                                             ;; literal @foo used when no context map match
          (render "{{name|default:@foo}}" {:name nil})))
   (is (= "quux"                                             ;; test nested lookup
-         (render "{{name|default:@foo.bar.baz}}" {:name nil :foo {:bar {:baz "quux"}}}))))
+         (render "{{name|default:@foo.bar.baz}}" {:name nil :foo {:bar {:baz "quux"}}})))
+  (testing "string keys"
+    (is (= "quux" (render "{{name|default:@foo.bar}}" {"foo" {"bar" "quux"}})))
+    (is (= "quux" (render "{{name|default:@foo.bar}}" {:foo {"bar" "quux"}}))))
+  (testing "nil isn't the same as a missing value"
+    (is (= "" (render "{{name|default:@foo}}" {:foo nil})))
+    (are [context-map] (= "" (render "{{name|default:@foo.bar}}" context-map))
+      {:foo {:bar nil}}
+      {:foo {"bar" nil}}
+      {"foo" {:bar nil}}
+      {"foo" {"bar" nil}}
+      {"foo" (sorted-map "bar" nil)})
+    (are [context-map] (= "@foo.bar" (render "{{name|default:@foo.bar}}" context-map))
+      {:foo nil}
+      {"foo" nil}
+      {"foo" {"baz" nil}}
+      {"foo" (sorted-map "baz" nil)})))
+
+(deftest sorted-map-lookup
+  (testing "the keys are compared, so a keyword can't be looked up in a map with strings"
+    (are [expected s context-map] (= expected (render s context-map))
+      "1"    "{{m.a}}"               {:m (sorted-map "a" 1)}
+      "1"    "{{m.a/b}}"             {:m (sorted-map "a/b" 1)}
+      "2"    "{{m.a.b}}"             {:m (sorted-map "a" (sorted-map "b" 2))}
+      "1"    "{{m.0}}"               {:m (sorted-map 0 1)}
+      "1"    "{{m.a}}"               {:m (sorted-map-by #(compare (name %1) (name %2)) "a" 1)}
+      "1"    "{{m.a}}"               {:m (java.util.TreeMap. {"a" 1})}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map :a 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map "a" 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map 0 1)}
+      "b"    "{{m.0|default:b}}"     {:m (sorted-map :a 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-set "b")}
+      "b"    "{{b|default:b}}"       (sorted-map :a 1)
+      "1"    "{{b|default:@m.a}}"    {:m (sorted-map "a" 1)}
+      "@m.b" "{{b|default:@m.b}}"    {:m (sorted-map :a 1)}
+      "@b"   "{{b|default:@b}}"      (sorted-map :a 1)
+      "3"    "{% sum m.a m.b %}"     {:m (sorted-map "a" 1 "b" 2)}
+      "no"   "{% if m.b %}yes{% else %}no{% endif %}" {:m (sorted-map :a 1)}))
+  (testing "other errors aren't hidden"
+    (is (thrown? ClassCastException
+                 (render "{{m.a}}" {:m (reify clojure.lang.ILookup
+                                         (valAt [_ k] (throw (ClassCastException. (str k))))
+                                         (valAt [_ k _] (throw (ClassCastException. (str k)))))})))))
+
+(deftest sorted-context-map
+  (testing "tags add keywords to it, next to the strings"
+    (are [expected s] (= expected (render s (sorted-map "a" "<" "xs" [1 2] "m" (sorted-map "b" 3))))
+      "&lt;"      "{{a}}"
+      "&lt;"      "{{c|default:@a}}"
+      "<"         "{% safe %}{{a}}{% endsafe %}"
+      "1/2 2/2 "  "{% for x in xs %}{{x}}/{{forloop.length}} {% endfor %}"
+      "&lt;"      "{% with c=a %}{{c}}{% endwith %}"
+      "34"        "{% with m.c=4 %}{{m.b}}{{m.c}}{% endwith %}"
+      "yes"       "{% if a = \"<\" %}yes{% endif %}")))
+
+(deftest names-that-are-string-keys-too
+  (testing "nil isn't the value from outside of the tag"
+    (are [expected s context-map] (= expected (render s context-map))
+      "[1][][3]" "{% for x in xs %}[{{x}}]{% endfor %}"      {"xs" [1 nil 3] "x" "outer"}
+      "[a=]"     "{% for k,v in m %}[{{k}}={{v}}]{% endfor %}" {"m" {"a" nil} "v" "outer"}
+      "[1,]"     "{% for x,y in xs %}[{{x}},{{y}}]{% endfor %}" {"xs" [[1]] "y" "outer"}
+      "[]"       "{% with x=nope %}[{{x}}]{% endwith %}"     {"x" "outer"}
+      "[]"       "{% with m.x=nope %}[{{m.x}}]{% endwith %}" {"m" {"x" "outer"}}))
+  (testing "a name with a dot only sets one of the values"
+    (are [expected s context-map] (= expected (render s context-map))
+      "1 2" "{% with m.a=1 %}{{m.a}} {{m.b}}{% endwith %}"      {"m" {"b" 2}}
+      "1 2" "{% with m.a.b=1 %}{{m.a.b}} {{m.a.c}}{% endwith %}" {"m" {"a" {"c" 2}}}
+      "1 2" "{% for m.a in xs %}{{m.a}} {{m.b}}{% endfor %}"    {"m" {"b" 2} "xs" [1]}
+      "1 2" "{% with xs.0=1 %}{{xs.0}} {{xs.1}}{% endwith %}"   {"xs" [0 2]}))
+  (testing "nil in a loop that's inside of another one with the same name"
+    (is (= "(1[][2])" (render "{% for x in xs %}({{x}}{% for x in ys %}[{{x}}]{% endfor %}){% endfor %}"
+                              {"xs" [1] "ys" [nil 2] "x" "outer"}))))
+  (testing "a custom tag gets the same value for the string"
+    (add-tag! :string-keys (fn [ks context-map] (pr-str (map #(get-in context-map (string/split % #"/")) ks))))
+    (try
+      (are [expected s] (= expected (render s {"x" "outer" "xs" [1 nil] "m" {"a" 0 "b" 2}}))
+        "(\"5\")"   "{% with x=\"5\" %}{% string-keys x %}{% endwith %}"
+        "(1)(nil)"  "{% for x in xs %}{% string-keys x %}{% endfor %}"
+        "(\"5\" 2)" "{% with m.a=\"5\" %}{% string-keys m/a m/b %}{% endwith %}"
+        "(nil 2)"   "{% with m.a=nope %}{% string-keys m/a m/b %}{% endwith %}")
+      (finally (remove-tag! :string-keys)))))
+
+(deftest filter-numbers-from-the-context-map
+  (are [expected s] (= expected
+                       (render s {:n 2 :xs [1 2] :name "Sean" :width 6 :digits 123})
+                       (render s {:n "2" :xs [1 2] :name "Sean" :width "6" :digits "123"}))
+    "true"   "{{xs|length-is:@n}}"
+    "true"   "{{xs|count-is:@n}}"
+    "false"  "{{name|length-is:@n}}"
+    "false"  "{{name|count-is:@n}}"
+    "2"      "{{digits|get-digit:@n}}"
+    " Sean " "{{name|center:@width}}"
+    "(2 3 4 5)" "{{width|range:@n}}"
+    "13"     "{{digits|remove:@n}}"
+    "1n3"    "{{digits|replace:@n:n}}"
+    "163"    "{{digits|replace:2:@width}}"
+    "yes"    "{% if xs|length-is:@n %}yes{% endif %}"))
 
 (deftest filter-get-tests
   (is (= "bar"
@@ -1469,6 +1991,38 @@
   (is (= (fix-line-sep "Hello, World!\n") (render-file "foo.html" {:name "World"})))
   (set-resource-path! nil))
 
+(deftest template-reloading
+  (doseq [dir-name ["templates" "my templates" "a+b" "a%20b" "c#"]]
+    (testing (str "in the directory " dir-name)
+      (with-files {}
+        (fn [{:keys [custom-resource-path]}]
+          (let [file (io/file (io/as-file custom-resource-path) dir-name "main.txt")
+                opts {:custom-resource-path (io/as-url (.getParentFile file))
+                      :cache                true}
+                save (fn [content time]
+                       (spit file content)
+                       (.setLastModified file time))]
+            (io/make-parents file)
+            (save "old" 1000000000000)
+            (is (= ["old" "old" "old"]
+                   (vec (repeatedly 3 #(render-file "main.txt" {} opts)))))
+            (save "new" 1100000000000)
+            (is (= "new" (render-file "main.txt" {} opts)))))))))
+
+(deftest resource-paths-with-special-characters
+  (testing "# and ? aren't the end of the path"
+    (with-files {"c#.txt" "1"}
+      (fn [opts]
+        (is (= "1" (render-file "c#.txt" {} opts)))))
+    (with-files {}
+      (fn [{:keys [custom-resource-path]}]
+        (let [dir (io/file (io/as-file custom-resource-path) "c#")]
+          (io/make-parents (io/file dir "main.txt"))
+          (spit (io/file dir "main.txt") "1")
+          (is (= "1" (render-file "main.txt" {} {:custom-resource-path (.getPath dir)}))))))
+    (binding [*custom-resource-path* "file:///templates/"]
+      (is (= "file:/templates/what%3F%23.txt" (str (resource-path "what?#.txt")))))))
+
 (deftest safe-filter
   (add-filter! :foo (fn [^String x] [:safe (.toUpperCase x)]))
   (is
@@ -1495,6 +2049,13 @@
   (testing "works like linebreaks, but no <p> tags"
     (is (= "<br />bar<br />baz"
            (render "{{foo|linebreaks-br|safe}}" {:foo "\nbar\nbaz"})))))
+
+(deftest linebreaks-in-text-from-a-form
+  (testing "browsers send \\r\\n"
+    (is (= "<p>foo</p><p>bar<br />baz</p>"
+           (render "{{x|linebreaks|safe}}" {:x "foo\r\n\r\nbar\r\nbaz"})))
+    (is (= "foo<br /><br />bar"
+           (render "{{x|linebreaks-br|safe}}" {:x "foo\r\n\r\nbar"})))))
 
 (deftest linebreaks-escape-input
   (let [x "<b>\n&"]
@@ -1531,7 +2092,19 @@
 
 (deftest literals-test
   (testing "converts words to lower case"
-    (is (= "foobar" (render "{{\"FOObar\"|lower}}" {})))))
+    (is (= "foobar" (render "{{\"FOObar\"|lower}}" {}))))
+  (testing "numbers"
+    (are [expected template] (= expected (render template {}))
+      "5"       "{{5}}"
+      "5.5"     "{{5.5}}"
+      ".5"      "{{.5}}"
+      "-5"      "{{ -5 }}"
+      "6.5"     "{{5.5|add:1}}"
+      "-4"      "{{ -5|add:1 }}"
+      "1.5 -2"  "{% with x=1.5 y=-2 %}{{x}} {{y}}{% endwith %}"
+      "2.5"     "{% firstof x 2.5 %}"))
+  (testing "names with numbers in them"
+    (is (= "123" (render "{{5a}}{{a.5}}{{1/a}}" {:5a 1, :a {5 2}, :1/a 3})))))
 
 (deftest number-format-test
   (testing "formats the number with default locale"
@@ -1799,6 +2372,131 @@
                                     {% endifequal %}
                                   {% endwith %}")))))
 
+(deftest known-variables-without-literals
+  (testing "strings, numbers and keywords"
+    (are [template] (= #{:x} (known-variables template))
+      "{{x}}{{\"foo\"|upper}}"
+      "{{x}}{{5|add:3}}"
+      "{{x}}{{1.5}}"
+      "{% if x = 5.5 %}{% endif %}"
+      "{% if x > -5 %}{% endif %}"
+      "{% if x = :foo %}{% endif %}"
+      "{% if x %}{% elif x = 2.5 %}{% endif %}"
+      "{% ifequal x -1.5 %}{% endifequal %}"
+      "{% ifunequal x :foo %}{% endifunequal %}"
+      "{% firstof x \"foo\" 5 %}"
+      "{% sum x \\1 \\1.1 %}"
+      "{% with foo=\"a=b\" bar=5 %}{{foo}}{{bar}}{{x}}{% endwith %}"
+      "{% for foo in \"abc\" %}{{foo}}{{x}}{% endfor %}"
+      "{% script x type=\"module\" async=\"true\" %}"
+      "{% style x %}"
+      "{% if x|default:\"{{foo}}\" %}{% endif %}"
+      "{% ifequal x \"{{foo}}\"|upper %}{% endifequal %}"
+      "{% with foo=\"{{bar}}\"|upper %}{{x}}{% endwith %}"))
+  (testing "names, formats and text"
+    (are [template] (= #{:x} (known-variables template))
+      "{% block foo %}{{x}}{% endblock foo %}"
+      "{% block foo %}{{block.super}}{{x}}{% endblock %}"
+      "{% for foo in x %}{% endfor foo %}"
+      "{% cycle foo bar %}{{x}}"
+      "{% now yyyy-MM-dd %}{{x}}"
+      "{% comment %}{{foo}}{% endcomment %}{{x}}"
+      "{# {{foo}} #}{{x}}"
+      "{% verbatim %}{{foo}}{% endverbatim %}{{x}}"))
+  (testing "words that are only operators in some places"
+    (are [expected template] (= expected (known-variables template))
+      #{:x :y}   "{% if not any x y %}{% endif %}"
+      #{:x :y}   "{% if x %}{% elif all x y %}{% endif %}"
+      #{:any}    "{% if any %}{% endif %}"
+      #{:all}    "{% if not all %}{% endif %}"
+      #{:x :all} "{% if x = all %}{% endif %}")))
+
+(deftest known-variables-in-args
+  (testing "args of filters"
+    (are [template] (= #{:x :y} (known-variables template))
+      "{{x|default:@y}}"
+      "{{x|default:\"@y.z\"}}"
+      "{{\"foo\"|replace:@x:@y}}"
+      "{% if x|default:@y %}{% endif %}"
+      "{% ifequal x|default:@y \"foo\" %}{% endifequal %}"
+      "{% with z=x|default:@y %}{{z}}{% endwith %}"
+      "{% for z in x|sort-by:@y %}{{z}}{% endfor %}"
+      "{% for z in x|join:\",\"|default:@y %}{{z}}{% endfor %}"
+      "{% for a ,b in \"a,b\"|default:@x %}{{a}}{{b}}{{y}}{% endfor %}"
+      "{% for z in x %}{{z|default:@y}}{{y|default:@z}}{% endfor %}"))
+  (testing "attributes of the script tag"
+    (is (= #{:x :y :z} (known-variables "{% script x async=y defer = z|not-empty %}"))))
+  (testing "args of custom tags"
+    (let [opts {:custom-tags {:custom (tag-handler (fn [_ _] "") :custom)}}]
+      (are [expected args] (= expected (known-variables (str "{% custom " args " %}") opts))
+        #{:x}             "{{x}}"
+        #{:x}             "{{ x.y|upper }}"
+        #{:x :y}          "{{x|default:@y}}"
+        #{:x :y}          "a{{x}}b{{y}}"
+        #{:x :y}          "@x.a @y"
+        #{:x :y}          "x y.z"
+        #{}               "\"{{x}}\" \"@y\" 5 -5.5 :foo"
+        #{:x :y :z}       "a={{x}} b=@y c=z d=\"e=f\""
+        #{:x}             "a=\"b {{x}}\""
+        #{:x :y}          "{{x}}={{y}}"
+        #{:x :y :z}       "x + y * z"
+        #{:x :y}          "not x | y"
+        #{:any}           "{{any}} any"
+        #{}               "@ a= b=\"\"")
+      (is (= #{:x} (known-variables "[% custom [{ x }] %]" (assoc opts :tag-open \[ :tag-close \]))))
+      (is (= #{:xs :y}
+             (known-variables "{% for x in xs %}{% custom {{x}} @x x {{y}} %}{% endfor %}" opts)))))
+  (testing "examples from #306"
+    (add-tag! :ifendswith (fn [_ _ _] "") :else :endifendswith)
+    (are [expected template] (= expected (known-variables template))
+      #{:var :other-var} "{% if {{var}} %}{{other-var}}{% endif %}"
+      #{:var}            "{% ifendswith {{var}} \"foo\" %}{{var}} ends with foo!{% endifendswith %}"
+      #{:var1 :var2}     "{% ifendswith var1 \"foo\" %}{{var2}} ends with foo!{% endifendswith %}"
+      #{:var1 :var2}     "{% ifendswith @var1 \"foo\" %}{{var2}} ends with foo!{% endifendswith %}")
+    (remove-tag! :ifendswith)))
+
+(deftest known-variables-scope
+  (testing "for"
+    (are [expected template] (= expected (known-variable-paths template))
+      #{[:xs]}       "{% for x in xs %}{% for y in x.ys %}{{x.a}}{{y}}{% endfor %}{{x.a}}{% endfor %}"
+      #{[:xs] [:ys]} "{% for x in xs %}{% for y in ys %}{{forloop.parentloop.first}}{% endfor %}{{forloop.first}}{% endfor %}"
+      #{[:xs] [:x]}  "{{x}}{% for x in xs %}{{x}}{% endfor %}"
+      #{[:xs] [:x]}  "{% for x in xs %}{{x}}{% endfor %}{{x}}"
+      #{[:x]}        "{% for x in x %}{{x}}{% endfor %}"))
+  (testing "there's no item in the empty part of a loop"
+    (are [expected template] (= expected (known-variable-paths template))
+      #{[:xs] [:x]}  "{% for x in xs %}{{x}}{% empty %}{{x}}{% endfor %}"
+      #{[:xs] [:ys]} "{% for x in xs %}{% for y in ys %}{% empty %}{{x}}{% endfor %}{{x}}{% endfor %}"))
+  (testing "with"
+    (are [expected template] (= expected (known-variable-paths template))
+      #{[:a] [:b]}    "{% with x=a y=b %}{{x}}{{y}}{% endwith %}"
+      #{[:a]}         "{% with x = a %}{{x}}{% endwith %}"
+      #{[:a]}         "{% with x=a y=x %}{{y}}{% endwith %}"
+      #{[:x]}         "{% with x=x|upper %}{{x}}{% endwith %}"
+      #{[:a] [:b]}    "{% with x=a %}{% with y=b %}{{x}}{{y}}{% endwith %}{{x}}{% endwith %}"
+      #{[:a] [:xs]}   "{% with x=a %}{% for y in xs %}{{x}}{{y}}{% endfor %}{{x}}{% endwith %}"
+      #{[:a] [:x :z]} "{% with x.y=a %}{{x.y}}{{x.y.w}}{{x.z}}{% endwith %}")))
+
+(deftest known-variables-in-other-templates
+  (testing "include"
+    (is (= #{:url :gridid} (known-variables "{% include \"templates/snippet.html\" %}")))
+    ;; url and gridid are only used as the defaults
+    (is (= #{:url :gridid :x}
+           (known-variables "{% include \"templates/snippet.html\" with url=\"a\" gridid=x %}"))))
+  (with-files {"base.txt" "{% block a %}{{x}}{% endblock %}{% block b %}{{y}}{% endblock %}"
+               "item.txt" "{{item.name}}{{z}}"}
+    (fn [{:keys [custom-resource-path]}]
+      (binding [*custom-resource-path* (str custom-resource-path)]
+        (testing "extends"
+          (is (= #{:y :z} (known-variables "{% extends \"base.txt\" %}{% block a %}{{z}}{% endblock %}")))
+          (is (= #{:x :y} (known-variables "{% extends \"base.txt\" %}{% block a %}{{block.super}}{% endblock %}"))))
+        (testing "variables that are set around an include"
+          (is (= #{:items :z} (known-variables "{% for item in items %}{% include \"item.txt\" %}{% endfor %}"))))
+        (testing "tags are only there once"
+          (is (= [:for nil nil :endfor]
+                 (->> (parse parse-str "{% for item in items %}{% include \"item.txt\" %}{% endfor %}")
+                      meta :all-tags (map :tag-name)))))))))
+
 (deftest debug-test
   (is (str/includes? (render "{% debug %}" {:debug-value 1})
                      "debug-value"))
@@ -1867,7 +2565,20 @@
       "<< picks up local values even if they are nil")
 
   (is (= "false" (let [y false] (<< "{{y}}")))
-      "<< picks up local values even if they are false"))
+      "<< picks up local values even if they are false")
+
+  (testing "variables and literals in filters and tags"
+    (is (= "1" (let [x nil, z 1] (<< "{{x|default:@z}}"))))
+    (is (= "yes" (let [x 5.5] (<< "{% if x = 5.5 %}yes{% endif %}"))))
+    (is (= "yes" (let [all true] (<< "{% if all %}yes{% endif %}"))))
+    (is (= "12" (let [foo 1, bar 2] (<< "{% with a=foo b=bar %}{{a}}{{b}}{% endwith %}"))))
+    (is (= "8" (<< "{{5|add:3}}")))
+    (is (= "2" (as-> 1 $ (inc $) (<< "{{$}}"))))
+    (is (= "" (<< "{{0.x}}"))))
+
+  (testing "other templates"
+    (is (= (render "{% include \"templates/snippet.html\" %}" {:url "a" :gridid "b"})
+           (let [url "a", gridid "b"] (<< "{% include \"templates/snippet.html\" %}"))))))
 
 (deftest resolve-arg-test
   (is (= "John"
@@ -1896,7 +2607,20 @@
       "When arg is a literal string, returns it as is.")
   (is (= "29.99"
          (resolve-arg "29.99" {}))
-      "When arg is a literal number, returns it as is."))
+      "When arg is a literal number, returns it as is.")
+  (testing "When arg starts with @, returns the value it refers to."
+    (are [expected arg] (= expected (resolve-arg arg {:user {:name "<b>" :tags [1 2]} :none nil "key" 1}))
+      "<b>"                      "@user.name"
+      [1 2]                      "@user.tags"
+      {:name "<b>" :tags [1 2]}  "@user"
+      nil                        "@none"
+      1                          "@key"))
+  (testing "When there's no such value, it's just text."
+    (are [expected arg] (= expected (resolve-arg arg {:name "John"}))
+      "@user"      "@user"
+      "@"          "@"
+      "@user-John" "@user-{{name}}"
+      "@name"      "\"@name\"")))
 
 (deftest simple-embed
   (with-pattern-bindings

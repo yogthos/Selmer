@@ -1,5 +1,6 @@
 (ns selmer.validator
   (:require
+    [selmer.filter-parser :refer [arg-values split-value]]
     [selmer.tags :refer :all]
     [selmer.filters :refer :all]
     [selmer.util :refer :all]
@@ -19,7 +20,7 @@
 (defn format-tag [{:keys [tag-name tag-value tag-type args]}]
   (condp = tag-type
     :expr (str *tag-open* *tag-second* " " (if tag-name (str (name tag-name) " ")) (if args (str (str/join " " args) " ")) *tag-second* *tag-close*)
-    :filter (str *tag-open* *filter-open* (name tag-value) *filter-close* *tag-close*)
+    :filter (str *tag-open* *filter-open* (some-> tag-value name) *filter-close* *tag-close*)
     (str tag-name " " tag-value " " tag-type " " args)))
 
 (defn validation-error
@@ -45,7 +46,7 @@
 (defn validate-filters [template line {:keys [tag-value] :as tag}]
   (let [tag-filters (map
                       #(-> ^String % (.split ":") first str/trim keyword)
-                      (-> tag-value name (.split "\\|") rest))]
+                      (rest (split-value tag-value)))]
     (if-not (empty? (difference (set tag-filters) (set (keys @filters))))
       (validation-error (str "Unrecognized filter " tag-value " found inside the tag") tag line template))))
 
@@ -58,7 +59,9 @@
     (let [last-tag (last tags)
           end-tags (get @closing-tags (:tag-name last-tag))
           closing? (some #{tag-name} (close-tags))]
-      (doseq [arg args] (validate-filters template line (assoc tag :tag-value arg)))
+      (doseq [arg   args
+              value (if (built-in-tags tag-name) [arg] (arg-values arg))]
+        (validate-filters template line (assoc tag :tag-value value)))
       (cond
         (nil? tag-name)
         (validation-error "No tag name supplied for the tag" tag line template)
@@ -83,7 +86,10 @@
 
         :else tags))
     :filter
-    (do (validate-filters template line tag) tags)))
+    (do (when (empty? tag-value)
+          (validation-error "No variable supplied for the tag" tag line template))
+        (validate-filters template line tag)
+        tags)))
 
 (defn- count-lines [^String s]
   (loop [lines 0

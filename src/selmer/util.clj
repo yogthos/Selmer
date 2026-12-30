@@ -74,6 +74,14 @@
   (let [ch (.read rdr)]
     (if-not (== -1 ch) (char ch))))
 
+(defn unsorted-map
+  "Keywords can't be added to a sorted map with other keys, because they can't be compared.
+  Returns a map without an order in that case."
+  [m]
+  (if (and (sorted? m) (map? m) (not-every? keyword? (take 1 (keys m))))
+    (into {} m)
+    m))
+
 (defn assoc-in*
   "Works best for small collections seemingly."
   [m ks v]
@@ -111,6 +119,21 @@
 ;; when true, lines that only have tags without any output on them are dropped
 (def ^:dynamic *trim-tag-lines* false)
 
+;; The tags that come with Selmer, any other tag is a custom one.
+(def built-in-tags
+  #{:if :elif :else :endif
+    :ifequal :endifequal
+    :ifunequal :endifunequal
+    :for :empty :endfor
+    :block :endblock
+    :with :endwith
+    :safe :endsafe
+    :comment :endcomment
+    :verbatim :endverbatim
+    :embed :endembed
+    :extends :include
+    :sum :cycle :now :firstof :script :style :debug})
+
 (defn check-tag-args [args]
   (if (even? (count (filter #{\"} args)))
     args (throw (ex-info (str "malformed tag arguments in " args) {:args args}))))
@@ -146,23 +169,41 @@
           [left? (str (subs tag-str 0 2) text (subs tag-str end)) right?]
           (assoc split 1 tag-str))))))
 
+(defn- variable-pattern
+  "Matches a variable along with the delimiters, e.g. {{ foo|upper }}."
+  []
+  (pattern "\\" *tag-open* "\\" *filter-open* "[\\s\\S]*?\\" *filter-close* "\\" *tag-close*))
+
+(defn- has-variable? [s]
+  (string/includes? s (str *tag-open* *filter-open*)))
+
+(defn- content-pattern
+  "The args of a tag are separated by whitespace that's outside of doublequotes.
+  Custom tags can take variables like {{ foo }}, so these aren't split either."
+  [tag-type text]
+  (cond
+    (= :filter tag-type)
+    #"(?:[^\"]|\"[^\"]*\")+"
+
+    (and (has-variable? text)
+         (not (built-in-tags (keyword (re-find #"[^\s\"]+" text)))))
+    (pattern "(?:" (variable-pattern) "|[^\\s\"]|\"[^\"]*\")+")
+
+    :else
+    #"(?:[^\s\"]|\"[^\"]*\")+"))
+
 (defn- tag-info [tag-type text]
   (let [[_ text] (trim-dashes text)
         content  (->> text
                       (check-tag-args)
-                      (re-seq (if (= :filter tag-type)
-                                #"(?:[^\"]|\"[^\"]*\")+"
-                                #"(?:[^\s\"]|\"[^\"]*\")+"))
+                      (re-seq (content-pattern tag-type text))
                       (remove empty?)
-                      (map (fn [^String s] (.trim s))))
-        tag-info (merge {:tag-type tag-type}
-                        (if (= :filter tag-type)
-                          {:tag-value (first content)}
-                          {:tag-name (keyword (first content))
-                           :args     (next content)}))]
-    (when *tags*
-      (swap! *tags* conj tag-info))
-    tag-info))
+                      (map (fn [^String s] (.trim s))))]
+    (merge {:tag-type tag-type}
+           (if (= :filter tag-type)
+             {:tag-value (first content)}
+             {:tag-name (keyword (first content))
+              :args     (next content)}))))
 
 (defn read-tag-info [rdr]
   (let [buf      (StringBuilder.)
@@ -175,13 +216,23 @@
                          (= *tag-close* ch2)))
         (.append buf ch1)
         (recur ch2 (read-char rdr))))
-    (tag-info tag-type (.toString buf))))
+    (let [tag (tag-info tag-type (.toString buf))]
+      (when *tags*
+        (swap! *tags* conj tag))
+      tag)))
 
 (defn parse-tag-info
-  "Same as read-tag-info, for a tag that has already been read."
+  "Same as read-tag-info, for a tag that has already been read. It isn't added to
+  the tags of the template."
   [^String tag-str]
   (tag-info (if (= *filter-open* (.charAt tag-str 1)) :filter :expr)
             (subs tag-str 2 (- (count tag-str) 2))))
+
+(defn variable-tags
+  "Returns the tags for all the variables like {{ foo|upper }} in a string."
+  [s]
+  (when (has-variable? s)
+    (mapv parse-tag-info (re-seq (variable-pattern) s))))
 
 (defn peek-rdr [^java.io.Reader rdr]
   (.mark rdr 1)
@@ -294,9 +345,9 @@
           (recur items (read-char rdr) open?))))))
 
 (defn tokenize-tag-args [args]
-  (let [input (if (sequential? args)
-                (string/join " " args)
-                args)
+  (let [input (if (string? args)
+                args
+                (string/join " " args))
         rdr   (StringReader. input)
         buf   (StringBuilder.)]
      (loop [items []
@@ -343,6 +394,11 @@
   "Var to override the implementation of io/resource. Used by babashka."
   io/resource)
 
+(defn- file-url
+  "A # or a ? in the path isn't the end of it, as it would be in a URL."
+  [^String path]
+  (java.net.URL. (-> path (string/replace "#" "%23") (string/replace "?" "%3F"))))
+
 (defn resource-path [template]
   (if (instance? java.net.URL template)
     template
@@ -350,8 +406,8 @@
       (let [f (str path template)]
         (cond
           (looks-like-absolute-file-path? f) (.toURL (.toURI (io/file f)))
-          (.startsWith f "file:/") (java.net.URL. f)
-          (.startsWith f "jar:file:/") (java.net.URL. f)
+          (.startsWith f "file:/") (file-url f)
+          (.startsWith f "jar:file:/") (file-url f)
           *url-stream-handler*
           (java.net.URL. nil f
                          ^java.net.URLStreamHandler *url-stream-handler*)
@@ -362,10 +418,13 @@
         :else (*resource-fn* template)))))
 
 (defn resource-last-modified [^java.net.URL resource]
-  (let [path (.getPath resource)]
-    (try
-      (.lastModified (io/file path))
-      (catch NullPointerException _ -1))))
+  (try
+    (let [^java.io.File file (if (= "file" (.getProtocol resource))
+                               ;; decodes the path, a space is %20 in a URL
+                               (io/as-file resource)
+                               (io/file (.getPath resource)))]
+      (.lastModified file))
+    (catch NullPointerException _ -1)))
 
 (defn check-template-exists [^java.net.URL resource]
   (when-not resource
@@ -427,14 +486,15 @@ so it can access vectors as well as maps."
 (defn hex [algo ^String s]
   (let [algo (case algo
                "md5" "MD5"
-               "sha" "SHA"
+               "sha" "SHA-1"
                "sha256" "SHA-256"
                "sha384" "SHA-384"
                "sha512" "SHA-512"
                (throw (IllegalArgumentException. (str "'" algo "' is not a valid hash algorithm."))))
         algo (MessageDigest/getInstance algo)
-        bs (.digest algo (.getBytes s))]
-    (format "%032x" (BigInteger. 1 bs))))
+        bs (.digest algo (.getBytes s "UTF-8"))]
+    ;; two digits for each byte, BigInteger leaves out the leading zeros
+    (format (str "%0" (* 2 (count bs)) "x") (BigInteger. 1 bs))))
 
 ;; Deprecation warning infrastructure
 (def ^:dynamic *warn-on-deprecated-keys* true)
