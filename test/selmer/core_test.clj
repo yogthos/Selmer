@@ -1872,6 +1872,19 @@
                                          (valAt [_ k] (throw (ClassCastException. (str k))))
                                          (valAt [_ k _] (throw (ClassCastException. (str k)))))})))))
 
+(deftest filter-numbers-from-the-context-map
+  (are [expected s] (= expected
+                       (render s {:n 2 :xs [1 2] :name "Sean" :width 6 :digits 123})
+                       (render s {:n "2" :xs [1 2] :name "Sean" :width "6" :digits "123"}))
+    "true"   "{{xs|length-is:@n}}"
+    "true"   "{{xs|count-is:@n}}"
+    "false"  "{{name|length-is:@n}}"
+    "false"  "{{name|count-is:@n}}"
+    "2"      "{{digits|get-digit:@n}}"
+    " Sean " "{{name|center:@width}}"
+    "(2 3 4 5)" "{{width|range:@n}}"
+    "yes"    "{% if xs|length-is:@n %}yes{% endif %}"))
+
 (deftest filter-get-tests
   (is (= "bar"
          (render "{{data|get:\"foo\"}}" {:data {"foo" "bar" "baz" "quux"}})))
