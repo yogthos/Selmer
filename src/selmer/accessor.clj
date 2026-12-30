@@ -5,8 +5,8 @@
 
   - :foo can also be the string \"foo\"
   - 0 can be the index of a list, or one of the keys 0, :0 and \"0\"
-
-  An argument of a filter is always a string, so \"foo\" and \"0\" can be any of these too."
+  - a string can be a keyword or a number too, it's from a name like foo.007 or from the
+    argument of a filter"
   (:require
    [selmer.util :as u]))
 
@@ -26,9 +26,6 @@
     (str n "/" (name k))
     (name k)))
 
-(defn- number-key [k]
-  (keyword (str k)))
-
 (defn- list-like?
   "Checks for anything that has its items in order, like a lazy sequence or an ArrayList."
   [x]
@@ -42,42 +39,39 @@
     [(key x) (val x)]
     x))
 
+(defn- lookup-number [m n not-found]
+  (let [m (entry->vector m)]
+    (cond
+      (vector? m)    (get m n not-found)
+      ;; nth only takes an int
+      (list-like? m) (if (<= n Integer/MAX_VALUE)
+                       (nth (seq m) n not-found)
+                       not-found)
+      :else          (let [s (str n)]
+                       (lookup m n (lookup m (keyword s) (lookup m s not-found)))))))
+
 (defn- starts-with-digit? [^String s]
   (and (pos? (.length s))
        (Character/isDigit (.charAt s 0))))
 
-(declare get-accessor)
+(defn- lookup-string [m s not-found]
+  (let [v (lookup m (keyword s) not-found)]
+    (if-let [n (and (identical? not-found v)
+                    (starts-with-digit? s)
+                    (u/parse-index s))]
+      (lookup-number m n not-found)
+      v)))
 
 (defn- lookup-other
   "Looks for the other keys that k can have in the data."
   [m k not-found]
   (cond
-    (nil? m)
-    not-found
-
-    (keyword? k)
-    (lookup m (string-key k) not-found)
-
-    (string? k)
-    (if (starts-with-digit? k)
-      (get-accessor m (first (u/fix-accessor [k])) not-found)
-      (lookup m (keyword k) not-found))
-
+    (nil? m)     not-found
+    (keyword? k) (lookup m (string-key k) not-found)
     ;; get has already looked in a vector
-    (or (vector? m) (not (integer? k)))
-    not-found
-
-    (list-like? m)
-    ;; nth only takes an int
-    (if (<= k Integer/MAX_VALUE)
-      (nth (seq m) k not-found)
-      not-found)
-
-    (instance? java.util.Map$Entry m)
-    (get (entry->vector m) k not-found)
-
-    :else
-    (get-accessor m (number-key k) not-found)))
+    (integer? k) (if (vector? m) not-found (lookup-number m k not-found))
+    (string? k)  (lookup-string m k not-found)
+    :else        not-found))
 
 (defn get-accessor
   "Returns the value for a part of a path, or not-found if there isn't one."
@@ -108,17 +102,19 @@
         (assoc k v)
         (replace-key (string-key k) v))
 
-    (not (integer? k))
-    (assoc (u/unsorted-map m) k v)
-
     (list-like? m)
-    (assoc (if (vector? m) m (vec m)) k v)
+    (assoc (if (vector? m) m (vec m))
+           (if (string? k) (u/parse-index k) k)
+           v)
 
-    :else
+    (integer? k)
     (-> (u/unsorted-map m)
         (assoc k v)
-        (replace-key (number-key k) v)
-        (replace-key (str k) v))))
+        (replace-key (keyword (str k)) v)
+        (replace-key (str k) v))
+
+    :else
+    (assoc (u/unsorted-map m) k v)))
 
 (defn- assoc-path [m path i v]
   (let [k    (nth path i nil)

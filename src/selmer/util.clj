@@ -459,21 +459,24 @@
   (alter-var-root #'*missing-value-formatter* (constantly missing-value-fn))
   (alter-var-root #'*filter-missing-values* (constantly filter-missing-values)))
 
-(defn- parse-long-value
-  "Returns nil for a string that isn't written like an index. 007 and numbers that are too
-  large for a Long can still be the key of a map."
+(defn parse-index
+  "Returns the number for a string with only digits, or nil if it's anything else or if it's
+  too large for a Long."
   [^String s]
-  (when (re-matches #"0|[1-9]\d*" s)
+  (when (re-matches #"\d+" s)
     (try
       (Long/valueOf s)
       (catch NumberFormatException _ nil))))
 
 (defn fix-accessor
   "Turns strings into keywords and strings like \"0\" into Longs
-so it can access vectors as well as maps."
+so it can access vectors as well as maps. One like \"007\" stays a
+string, since it can be a key that's written like that too."
   [ks]
   (mapv (fn [^String s]
-          (or (parse-long-value s) (keyword s)))
+          (if-let [n (parse-index s)]
+            (if (= s (str n)) n s)
+            (keyword s)))
         ks))
 
 (defn parse-accessor

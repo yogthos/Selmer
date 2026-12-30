@@ -2155,6 +2155,7 @@
                     #(into-array Object %)]]
       (are [expected s] (= expected (render s {:xs (->list [1 (->list [2 3]) {:a 4} nil])}))
         "1"     "{{xs.0}}"
+        "2"     "{{xs.01.00}}"
         "2"     "{{xs.1.0}}"
         "4"     "{{xs.2.a}}"
         "23"    "{% for x in xs.1 %}{{x}}{% endfor %}"
@@ -2175,6 +2176,8 @@
       "a"    "{{m.2024.06.x}}"            {:2024 {:06 {:x "a"}}}
       "a"    "{{m.2024.06.x}}"            {"2024" {"06" {"x" "a"}}}
       "a"    "{{m.99999999999999999999}}" {"99999999999999999999" "a"}
+      "a"    "{{m.007.x}}"                {"007" {"x" "a"} 7 {:x "b"}}
+      "b"    "{{m.007.x}}"                {7 {:x "b"}}
       "a"    "{{m.1}}"                    {1 "a" :1 "b" "1" "c"}
       "b"    "{{m.1}}"                    {:1 "b" "1" "c"}
       ""     "{{y|default:@m.1}}"         {"1" nil}
@@ -2183,7 +2186,9 @@
     (doseq [m [{5 2 6 3} {:5 2 :6 3} {"5" 2 "6" 3} (sorted-map "5" 2 "6" 3)]]
       (is (= "1 3" (render "{% with m.5=1 %}{{m.5}} {{m.6}}{% endwith %}" {:m m}))))
     (doseq [xs [[1 2] '(1 2) (map inc [0 1])]]
-      (is (= "5 2" (render "{% with xs.0=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs}))))
+      (is (= "5 2" (render "{% with xs.0=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs})))
+      (is (= "1 5" (render "{% with xs.01=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs}))))
+    (is (= "5 2" (render "{% with m.01=5 %}{{m.01}} {{m.02}}{% endwith %}" {:m {"01" 1 "02" 2}})))
     (testing "and there's only one value for the key"
       (is (= "[5 1]" (render "{% with m.5=\"1\" %}{% for k,v in m %}[{{k}} {{v}}]{% endfor %}{% endwith %}" {:m {5 2}})))
       (add-tag! :values (fn [_ context-map] (pr-str (distinct (vals (:m context-map))))))
