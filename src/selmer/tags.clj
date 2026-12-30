@@ -3,7 +3,7 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.accessor :refer [assoc-accessor get-accessor]]
+    [selmer.accessor :refer [assoc-accessor entry->vector get-accessor]]
     [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body compile-items
                                   escape-html escape-html* split-value unwrap-safe]]
     [selmer.filters :refer [filters]]
@@ -20,7 +20,7 @@
     ;; there can be more names than values
     (loop [context-map context-map
            ids         (seq ids)
-           values      (seq value)]
+           values      (seq (entry->vector value))]
       (if ids
         (recur (assoc-accessor context-map (first ids) (first values))
                (next ids)

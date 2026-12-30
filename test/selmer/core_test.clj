@@ -2177,6 +2177,44 @@
           {"5" 2})
         (finally (remove-tag! :values))))))
 
+(defn- java-map [& kvs]
+  (let [m (java.util.LinkedHashMap.)]
+    (doseq [[k v] (partition 2 kvs)]
+      (.put m k v))
+    m))
+
+(deftest java-maps
+  (testing "a loop over a map"
+    (are [expected s] (= expected (render s {:m (java-map "b" 2 "c" 3 "a" 1)}))
+      "b2 c3 a1 " "{% for k,v in m %}{{k}}{{v}} {% endfor %}"
+      "b2 c3 a1 " "{% for e in m %}{{e.0}}{{e.1}} {% endfor %}"
+      "b2 c3 a1 " "{% for k,v,z in m %}{{k}}{{v}}{{z}} {% endfor %}"
+      "a1 b2 c3 " "{% for k,v in m|sort-by:0 %}{{k}}{{v}} {% endfor %}"
+      "c3 b2 "    "{% for k,v in m|sort-by-reversed:1|take:2 %}{{k}}{{v}} {% endfor %}"
+      "b c "      "{% for k,v in m %}{% if forloop.previous %}{{forloop.previous.k}} {% endif %}{% endfor %}"
+      "b2"        "{% with e=m|first %}{{e.0}}{{e.1}}{{e.2}}{% endwith %}"
+      "a1"        "{{m|last|get:0}}{{m|last|get:1}}"))
+  (testing "with sets a value in a map"
+    (let [m (java-map "x" 1 "y" (java-map "z" 2))]
+      (are [expected s] (= expected (render s {:m m}))
+        "5 2" "{% with m.x=5 %}{{m.x}} {{m.y.z}}{% endwith %}"
+        "1 5" "{% with m.y.z=5 %}{{m.x}} {{m.y.z}}{% endwith %}"
+        "1 5" "{% with m.w=5 %}{{m.x}} {{m.w}}{% endwith %}")
+      (is (= (java-map "x" 1 "y" (java-map "z" 2)) m) "but not in the original")))
+  (testing "the context map"
+    (are [expected s] (= expected
+                         (render s (java-map "a" 1 "xs" [1 2] "s" "<b>"))
+                         (render s (java-map :a 1 :xs [1 2] :s "<b>")))
+      "1"     "{{a}}"
+      "11 21" "{% for x in xs %}{{x}}{{a}}{% if not forloop.last %} {% endif %}{% endfor %}"
+      "1 1"   "{% with b=a %}{{a}} {{b}}{% endwith %}"
+      "5"     "{% with a=5 %}{{a}}{% endwith %}"
+      "<b>"   "{% safe %}{{s}}{% endsafe %}"
+      "1"     "{{y|default:@a}}")
+    (is (= "1 2" (render-files {"main.txt" "{% include \"part.txt\" with b=2 %}"
+                                "part.txt" "{{a}} {{b}}"}
+                               (java-map "a" 1))))))
+
 (deftest filter-numbers-from-the-context-map
   (are [expected s] (= expected
                        (render s {:n 2 :xs [1 2] :name "Sean" :width 6 :digits 123})

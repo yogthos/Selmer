@@ -75,12 +75,15 @@
     (if-not (== -1 ch) (char ch))))
 
 (defn unsorted-map
-  "Keywords can't be added to a sorted map with other keys, because they can't be compared.
-  Returns a map without an order in that case."
+  "Keywords can't be added to a sorted map with other keys, because they can't be compared,
+  or to a Java map. Returns a map without an order in that case."
   [m]
-  (if (and (sorted? m) (map? m) (not-every? keyword? (take 1 (keys m))))
-    (into {} m)
-    m))
+  (cond
+    (map? m)                    (if (and (sorted? m) (not-every? keyword? (take 1 (keys m))))
+                                  (into {} m)
+                                  m)
+    (instance? java.util.Map m) (into {} m)
+    :else                       m))
 
 (defn assoc-in*
   "Works best for small collections seemingly."

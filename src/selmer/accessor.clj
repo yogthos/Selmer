@@ -34,6 +34,14 @@
   [x]
   (or (sequential? x) (instance? java.util.List x)))
 
+(defn entry->vector
+  "An entry of a Java map isn't a list with the key and the value, like it is in Clojure.
+  Anything else is returned as is."
+  [x]
+  (if (and (not (vector? x)) (instance? java.util.Map$Entry x))
+    [(key x) (val x)]
+    x))
+
 (defn- starts-with-digit? [^String s]
   (and (pos? (.length s))
        (Character/isDigit (.charAt s 0))))
@@ -44,18 +52,32 @@
   "Looks for the other keys that k can have in the data."
   [m k not-found]
   (cond
-    (nil? m)                not-found
-    (keyword? k)            (lookup m (string-key k) not-found)
-    (string? k)             (if (starts-with-digit? k)
-                              (get-accessor m (first (u/fix-accessor [k])) not-found)
-                              (lookup m (keyword k) not-found))
+    (nil? m)
+    not-found
+
+    (keyword? k)
+    (lookup m (string-key k) not-found)
+
+    (string? k)
+    (if (starts-with-digit? k)
+      (get-accessor m (first (u/fix-accessor [k])) not-found)
+      (lookup m (keyword k) not-found))
+
     ;; get has already looked in a vector
-    (or (vector? m)
-        (not (integer? k))) not-found
-    (not (list-like? m))    (get-accessor m (number-key k) not-found)
+    (or (vector? m) (not (integer? k)))
+    not-found
+
+    (list-like? m)
     ;; nth only takes an int
-    (> k Integer/MAX_VALUE) not-found
-    :else                   (nth (seq m) k not-found)))
+    (if (<= k Integer/MAX_VALUE)
+      (nth (seq m) k not-found)
+      not-found)
+
+    (instance? java.util.Map$Entry m)
+    (get (entry->vector m) k not-found)
+
+    :else
+    (get-accessor m (number-key k) not-found)))
 
 (defn get-accessor
   "Returns the value for a part of a path, or not-found if there isn't one."
