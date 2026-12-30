@@ -20,6 +20,12 @@
 
 (defn fix-line-sep [s] (clojure.string/replace s "\n" (System/lineSeparator)))
 
+(defn- java-map [& kvs]
+  (let [m (java.util.LinkedHashMap.)]
+    (doseq [[k v] (partition 2 kvs)]
+      (.put m k v))
+    m))
+
 (deftest dev-error-handling
   (is (= "No filter defined with the name 'woot'"
          (try (render "{{blah|safe|woot}}" {:blah "woot"})
@@ -794,7 +800,7 @@
       "p..q/n"   (fn [n] {"p.q/n" n})
       "m.n"      (fn [n] {:m {:n n}})
       "m.n"      (fn [n] {"m" {"n" n}})
-      "m.n"      (fn [n] {:m (java.util.HashMap. {"n" n})})
+      "m.n"      (fn [n] {:m (java-map "n" n)})
       "m.n"      (fn [n] {:m.n n :m {:n 0}})
       "m.p..q/n" (fn [n] {:m {:p.q/n n}})
       "xs.1"     (fn [n] {:xs (list 0 n)})
@@ -2187,12 +2193,6 @@
           {:5 2}
           {"5" 2})
         (finally (remove-tag! :values))))))
-
-(defn- java-map [& kvs]
-  (let [m (java.util.LinkedHashMap.)]
-    (doseq [[k v] (partition 2 kvs)]
-      (.put m k v))
-    m))
 
 (deftest java-maps
   (testing "a loop over a map"
