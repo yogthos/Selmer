@@ -357,7 +357,7 @@ map. The rest of the arguments are optional and are always strings."
             (fn [coll]
               (throw-when-expecting-seqable coll)
               (if (vector? coll)
-                (coll (dec (count coll)))
+                (peek coll)
                 (last coll)))
 
             ;;; Exception to the rule: nil counts to 0
