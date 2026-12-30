@@ -114,6 +114,31 @@
     (is (thrown-with-msg? Exception #"No variable supplied for the tag \{\{\}\} on line 2 for template"
                           (render-files {"main.txt" "a\n{{}}"} {})))))
 
+(deftest tags-without-args
+  (are [tag s] (= (str "invalid arguments passed to '" tag "' tag: []")
+                  (try (render s {})
+                       (catch Exception e (.getMessage e))))
+    "script"    "{% script %}"
+    "style"     "{% style %}"
+    "cycle"     "{% cycle %}"
+    "ifequal"   "{% ifequal %}a{% endifequal %}"
+    "ifunequal" "{% ifunequal %}a{% endifunequal %}")
+  (are [s] (thrown-with-msg? Exception #"No template supplied for the tag \{% (include|embed|extends) %\}"
+                             (render s {}))
+    "{% include %}"
+    "{% include \"\" %}"
+    "{% embed %}{% endembed %}"
+    "{% extends %}"
+    "{% extends \"\" %}"))
+
+(deftest extends-without-quotes
+  (are [tag] (= "<1>" (render-files {"main.txt" (str tag "{% block a %}1{% endblock %}")
+                                     "base.txt" "<{% block a %}{% endblock %}>"}
+                                    {}))
+    "{% extends \"base.txt\" %}"
+    "{% extends 'base.txt' %}"
+    "{% extends base.txt %}"))
+
 (deftest custom-handler-test
   (let [handler (tag-handler
                   (fn [args context-map content]
@@ -1963,6 +1988,32 @@
                                          (valAt [_ k] (throw (ClassCastException. (str k))))
                                          (valAt [_ k _] (throw (ClassCastException. (str k)))))})))))
 
+(deftest sorted-context-map
+  (testing "tags add keywords to it, next to the strings"
+    (are [expected s] (= expected (render s (sorted-map "a" "<" "xs" [1 2] "m" (sorted-map "b" 3))))
+      "&lt;"      "{{a}}"
+      "&lt;"      "{{c|default:@a}}"
+      "<"         "{% safe %}{{a}}{% endsafe %}"
+      "1/2 2/2 "  "{% for x in xs %}{{x}}/{{forloop.length}} {% endfor %}"
+      "&lt;"      "{% with c=a %}{{c}}{% endwith %}"
+      "34"        "{% with m.c=4 %}{{m.b}}{{m.c}}{% endwith %}"
+      "yes"       "{% if a = \"<\" %}yes{% endif %}")))
+
+(deftest names-that-are-string-keys-too
+  (testing "nil isn't the value from outside of the tag"
+    (are [expected s context-map] (= expected (render s context-map))
+      "[1][][3]" "{% for x in xs %}[{{x}}]{% endfor %}"      {"xs" [1 nil 3] "x" "outer"}
+      "[a=]"     "{% for k,v in m %}[{{k}}={{v}}]{% endfor %}" {"m" {"a" nil} "v" "outer"}
+      "[1,]"     "{% for x,y in xs %}[{{x}},{{y}}]{% endfor %}" {"xs" [[1]] "y" "outer"}
+      "[]"       "{% with x=nope %}[{{x}}]{% endwith %}"     {"x" "outer"}
+      "[]"       "{% with m.x=nope %}[{{m.x}}]{% endwith %}" {"m" {"x" "outer"}}))
+  (testing "a name with a dot only sets one of the values"
+    (are [expected s context-map] (= expected (render s context-map))
+      "1 2" "{% with m.a=1 %}{{m.a}} {{m.b}}{% endwith %}"      {"m" {"b" 2}}
+      "1 2" "{% with m.a.b=1 %}{{m.a.b}} {{m.a.c}}{% endwith %}" {"m" {"a" {"c" 2}}}
+      "1 2" "{% for m.a in xs %}{{m.a}} {{m.b}}{% endfor %}"    {"m" {"b" 2} "xs" [1]}
+      "1 2" "{% with xs.0=1 %}{{xs.0}} {{xs.1}}{% endwith %}"   {"xs" [0 2]})))
+
 (deftest filter-numbers-from-the-context-map
   (are [expected s] (= expected
                        (render s {:n 2 :xs [1 2] :name "Sean" :width 6 :digits 123})
@@ -1974,6 +2025,9 @@
     "2"      "{{digits|get-digit:@n}}"
     " Sean " "{{name|center:@width}}"
     "(2 3 4 5)" "{{width|range:@n}}"
+    "13"     "{{digits|remove:@n}}"
+    "1n3"    "{{digits|replace:@n:n}}"
+    "163"    "{{digits|replace:2:@width}}"
     "yes"    "{% if xs|length-is:@n %}yes{% endif %}"))
 
 (deftest filter-get-tests
@@ -2009,6 +2063,38 @@
   (is (= (fix-line-sep "Hello, World!\n") (render-file "foo.html" {:name "World"})))
   (set-resource-path! nil))
 
+(deftest template-reloading
+  (doseq [dir-name ["templates" "my templates" "a+b" "a%20b" "c#"]]
+    (testing (str "in the directory " dir-name)
+      (with-files {}
+        (fn [{:keys [custom-resource-path]}]
+          (let [file (io/file (io/as-file custom-resource-path) dir-name "main.txt")
+                opts {:custom-resource-path (io/as-url (.getParentFile file))
+                      :cache                true}
+                save (fn [content time]
+                       (spit file content)
+                       (.setLastModified file time))]
+            (io/make-parents file)
+            (save "old" 1000000000000)
+            (is (= ["old" "old" "old"]
+                   (vec (repeatedly 3 #(render-file "main.txt" {} opts)))))
+            (save "new" 1100000000000)
+            (is (= "new" (render-file "main.txt" {} opts)))))))))
+
+(deftest resource-paths-with-special-characters
+  (testing "# and ? aren't the end of the path"
+    (with-files {"c#.txt" "1"}
+      (fn [opts]
+        (is (= "1" (render-file "c#.txt" {} opts)))))
+    (with-files {}
+      (fn [{:keys [custom-resource-path]}]
+        (let [dir (io/file (io/as-file custom-resource-path) "c#")]
+          (io/make-parents (io/file dir "main.txt"))
+          (spit (io/file dir "main.txt") "1")
+          (is (= "1" (render-file "main.txt" {} {:custom-resource-path (.getPath dir)}))))))
+    (binding [*custom-resource-path* "file:///templates/"]
+      (is (= "file:/templates/what%3F%23.txt" (str (resource-path "what?#.txt")))))))
+
 (deftest safe-filter
   (add-filter! :foo (fn [^String x] [:safe (.toUpperCase x)]))
   (is
@@ -2035,6 +2121,13 @@
   (testing "works like linebreaks, but no <p> tags"
     (is (= "<br />bar<br />baz"
            (render "{{foo|linebreaks-br|safe}}" {:foo "\nbar\nbaz"})))))
+
+(deftest linebreaks-in-text-from-a-form
+  (testing "browsers send \\r\\n"
+    (is (= "<p>foo</p><p>bar<br />baz</p>"
+           (render "{{x|linebreaks|safe}}" {:x "foo\r\n\r\nbar\r\nbaz"})))
+    (is (= "foo<br /><br />bar"
+           (render "{{x|linebreaks-br|safe}}" {:x "foo\r\n\r\nbar"})))))
 
 (deftest linebreaks-escape-input
   (let [x "<b>\n&"]

@@ -122,11 +122,12 @@
 (defn render-template
   " vector of ^selmer.node.INodes and a context map."
   [template context-map]
-  ;; the template can be cached, so the positions can't be a part of it
-  (if (:cycle? (meta template))
-    (binding [*cycle-positions* (atom {})]
-      (render-nodes template context-map))
-    (render-nodes template context-map)))
+  (let [context-map (unsorted-map context-map)]
+    ;; the template can be cached, so the positions can't be a part of it
+    (if (:cycle? (meta template))
+      (binding [*cycle-positions* (atom {})]
+        (render-nodes template context-map))
+      (render-nodes template context-map))))
 
 (defn render
   " render takes the string, the context-map and possibly also opts. "

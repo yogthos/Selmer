@@ -74,6 +74,14 @@
   (let [ch (.read rdr)]
     (if-not (== -1 ch) (char ch))))
 
+(defn unsorted-map
+  "Keywords can't be added to a sorted map with other keys, because they can't be compared.
+  Returns a map without an order in that case."
+  [m]
+  (if (and (map? m) (sorted? m) (not-every? keyword? (take 1 (keys m))))
+    (into {} m)
+    m))
+
 (defn assoc-in*
   "Works best for small collections seemingly."
   [m ks v]
@@ -386,6 +394,11 @@
   "Var to override the implementation of io/resource. Used by babashka."
   io/resource)
 
+(defn- file-url
+  "A # or a ? in the path isn't the end of it, as it would be in a URL."
+  [^String path]
+  (java.net.URL. (-> path (string/replace "#" "%23") (string/replace "?" "%3F"))))
+
 (defn resource-path [template]
   (if (instance? java.net.URL template)
     template
@@ -393,8 +406,8 @@
       (let [f (str path template)]
         (cond
           (looks-like-absolute-file-path? f) (.toURL (.toURI (io/file f)))
-          (.startsWith f "file:/") (java.net.URL. f)
-          (.startsWith f "jar:file:/") (java.net.URL. f)
+          (.startsWith f "file:/") (file-url f)
+          (.startsWith f "jar:file:/") (file-url f)
           *url-stream-handler*
           (java.net.URL. nil f
                          ^java.net.URLStreamHandler *url-stream-handler*)
@@ -405,10 +418,13 @@
         :else (*resource-fn* template)))))
 
 (defn resource-last-modified [^java.net.URL resource]
-  (let [path (.getPath resource)]
-    (try
-      (.lastModified (io/file path))
-      (catch NullPointerException _ -1))))
+  (try
+    (let [^java.io.File file (if (= "file" (.getProtocol resource))
+                               ;; decodes the path, a space is %20 in a URL
+                               (io/as-file resource)
+                               (io/file (.getPath resource)))]
+      (.lastModified file))
+    (catch NullPointerException _ -1)))
 
 (defn check-template-exists [^java.net.URL resource]
   (when-not resource

@@ -3,8 +3,8 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body compile-items get-accessor escape-html
-                                  escape-html* split-value unwrap-safe]]
+    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body compile-items get-accessor assoc-accessor
+                                  escape-html escape-html* split-value unwrap-safe]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
   (:import [selmer.node TextNode]))
@@ -15,9 +15,9 @@
 
 (defn create-value-mappings [context-map ids value]
   (if (= 1 (count ids))
-    (assoc-in context-map (first ids) value)
+    (assoc-accessor context-map (first ids) value)
     (reduce
-      (fn [m [path value]] (assoc-in m path value))
+      (fn [m [path value]] (assoc-accessor m path value))
       ;; there can be more names than values
       context-map (map vector ids (concat value (repeat nil))))))
 
@@ -46,6 +46,10 @@
 (defn- invalid-args [tag-name args]
   (ex-info (str "invalid arguments passed to '" tag-name "' tag: " (vec args))
            {:args args}))
+
+(defn- check-args [tag-name args]
+  (when (empty? args)
+    (throw (invalid-args tag-name args))))
 
 (defn for-handler [args tag-content render rdr]
   ;; there has to be something after the "in"
@@ -300,11 +304,13 @@
 
 
 (defn ifequal-handler [args tag-content render rdr]
+  (check-args "ifequal" args)
   (let [{:keys [ifequal else]} (tag-content rdr :ifequal :else :endifequal)
         args (parse-eq-args args)]
     (compare-tag args equal-values? render ifequal else)))
 
 (defn ifunequal-handler [args tag-content render rdr]
+  (check-args "ifunequal" args)
   (let [{:keys [ifunequal else]} (tag-content rdr :ifunequal :else :endifunequal)
         args (parse-eq-args args)]
     (compare-tag args (complement equal-values?) render ifunequal else)))
@@ -371,7 +377,7 @@
       (render content
               (reduce
                (fn [context-map [k v]]
-                  (assoc-in context-map k (v context-map)))
+                  (assoc-accessor context-map k (v context-map)))
                 context-map args)))))
 
 (defn- build-uri-for-script-or-style-tag
@@ -403,7 +409,8 @@
   deprecated. Please use `:selmer/async` and `:selmer/defer` instead to avoid
   conflicts with your own context data. The `:type` key is no longer supported
   in the context map; use `:selmer/type` instead."
-  [[^String uri & args] _ _ _]
+  [[^String uri & args :as all-args] _ _ _]
+  (check-args "script" all-args)
   (let [args
         (->> args
              tokenize-tag-args
@@ -412,7 +419,7 @@
       (let [args
                          (reduce
                            (fn [context-map [k v]]
-                             (assoc-in context-map k (v context-map)))
+                             (assoc-accessor context-map k (v context-map)))
                            context-map
                            args)
             async-attr   (when (if (contains? args :selmer/async)
@@ -433,7 +440,8 @@
   attribute is built accounting value of `selmer/context` context parameter and
   `uri` can be a string literal or name of context parameter (filters also
   supported)."
-  [[^String uri] _ _ _]
+  [[^String uri :as args] _ _ _]
+  (check-args "style" args)
   (fn [context-map]
     (let [href-attr-val (build-uri-for-script-or-style-tag uri context-map)]
       (str "<link href=\"" href-attr-val "\" rel=\"stylesheet\" type=\"text/css\" />"))))
@@ -442,6 +450,7 @@
 (def ^:dynamic *cycle-positions* nil)
 
 (defn cycle-handler [args _ _ _]
+  (check-args "cycle" args)
   (let [fields    (vec args)
         id        (Object.)
         ;; for a tag that's rendered without render-template
