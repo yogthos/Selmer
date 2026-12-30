@@ -1872,6 +1872,32 @@
                                          (valAt [_ k] (throw (ClassCastException. (str k))))
                                          (valAt [_ k _] (throw (ClassCastException. (str k)))))})))))
 
+(deftest sorted-context-map
+  (testing "tags add keywords to it, next to the strings"
+    (are [expected s] (= expected (render s (sorted-map "a" "<" "xs" [1 2] "m" (sorted-map "b" 3))))
+      "&lt;"      "{{a}}"
+      "&lt;"      "{{c|default:@a}}"
+      "<"         "{% safe %}{{a}}{% endsafe %}"
+      "1/2 2/2 "  "{% for x in xs %}{{x}}/{{forloop.length}} {% endfor %}"
+      "&lt;"      "{% with c=a %}{{c}}{% endwith %}"
+      "34"        "{% with m.c=4 %}{{m.b}}{{m.c}}{% endwith %}"
+      "yes"       "{% if a = \"<\" %}yes{% endif %}")))
+
+(deftest names-that-are-string-keys-too
+  (testing "nil isn't the value from outside of the tag"
+    (are [expected s context-map] (= expected (render s context-map))
+      "[1][][3]" "{% for x in xs %}[{{x}}]{% endfor %}"      {"xs" [1 nil 3] "x" "outer"}
+      "[a=]"     "{% for k,v in m %}[{{k}}={{v}}]{% endfor %}" {"m" {"a" nil} "v" "outer"}
+      "[1,]"     "{% for x,y in xs %}[{{x}},{{y}}]{% endfor %}" {"xs" [[1]] "y" "outer"}
+      "[]"       "{% with x=nope %}[{{x}}]{% endwith %}"     {"x" "outer"}
+      "[]"       "{% with m.x=nope %}[{{m.x}}]{% endwith %}" {"m" {"x" "outer"}}))
+  (testing "a name with a dot only sets one of the values"
+    (are [expected s context-map] (= expected (render s context-map))
+      "1 2" "{% with m.a=1 %}{{m.a}} {{m.b}}{% endwith %}"      {"m" {"b" 2}}
+      "1 2" "{% with m.a.b=1 %}{{m.a.b}} {{m.a.c}}{% endwith %}" {"m" {"a" {"c" 2}}}
+      "1 2" "{% for m.a in xs %}{{m.a}} {{m.b}}{% endfor %}"    {"m" {"b" 2} "xs" [1]}
+      "1 2" "{% with xs.0=1 %}{{xs.0}} {{xs.1}}{% endwith %}"   {"xs" [0 2]})))
+
 (deftest filter-numbers-from-the-context-map
   (are [expected s] (= expected
                        (render s {:n 2 :xs [1 2] :name "Sean" :width 6 :digits 123})

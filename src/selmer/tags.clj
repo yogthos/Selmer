@@ -3,7 +3,7 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body get-accessor escape-html escape-html*
+    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body get-accessor assoc-accessor escape-html escape-html*
                                   split-value unwrap-safe]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
@@ -15,9 +15,9 @@
 
 (defn create-value-mappings [context-map ids value]
   (if (= 1 (count ids))
-    (assoc-in context-map (first ids) value)
+    (assoc-accessor context-map (first ids) value)
     (reduce
-      (fn [m [path value]] (assoc-in m path value))
+      (fn [m [path value]] (assoc-accessor m path value))
       ;; there can be more names than values
       context-map (map vector ids (concat value (repeat nil))))))
 
@@ -373,7 +373,7 @@
       (render content
               (reduce
                (fn [context-map [k v]]
-                  (assoc-in context-map k (v context-map)))
+                  (assoc-accessor context-map k (v context-map)))
                 context-map args)))))
 
 (defn- build-uri-for-script-or-style-tag
@@ -414,7 +414,7 @@
       (let [args
                          (reduce
                            (fn [context-map [k v]]
-                             (assoc-in context-map k (v context-map)))
+                             (assoc-accessor context-map k (v context-map)))
                            context-map
                            args)
             async-attr   (when (if (contains? args :selmer/async)
