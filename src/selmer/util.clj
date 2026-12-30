@@ -112,6 +112,23 @@
   (if (even? (count (filter #{\"} args)))
     args (throw (ex-info (str "malformed tag arguments in " args) {:args args}))))
 
+(defn- tag-info [tag-type text]
+  (let [content  (->> text
+                      (check-tag-args)
+                      (re-seq (if (= :filter tag-type)
+                                #"(?:[^\"]|\"[^\"]*\")+"
+                                #"(?:[^\s\"]|\"[^\"]*\")+"))
+                      (remove empty?)
+                      (map (fn [^String s] (.trim s))))
+        tag-info (merge {:tag-type tag-type}
+                        (if (= :filter tag-type)
+                          {:tag-value (first content)}
+                          {:tag-name (keyword (first content))
+                           :args     (next content)}))]
+    (when *tags*
+      (swap! *tags* conj tag-info))
+    tag-info))
+
 (defn read-tag-info [rdr]
   (let [buf      (StringBuilder.)
         tag-type (if (= *filter-open* (read-char rdr)) :filter :expr)
@@ -123,21 +140,13 @@
                          (= *tag-close* ch2)))
         (.append buf ch1)
         (recur ch2 (read-char rdr))))
-    (let [content (->> (.toString buf)
-                       (check-tag-args)
-                       (re-seq (if filter?
-                                 #"(?:[^\"]|\"[^\"]*\")+"
-                                 #"(?:[^\s\"]|\"[^\"]*\")+"))
-                       (remove empty?)
-                       (map (fn [^String s] (.trim s))))
-          tag-info (merge {:tag-type tag-type}
-                          (if (= :filter tag-type)
-                            {:tag-value (first content)}
-                            {:tag-name (keyword (first content))
-                             :args     (next content)}))]
-          (when *tags*
-            (swap! *tags* conj tag-info))
-          tag-info)))
+    (tag-info tag-type (.toString buf))))
+
+(defn parse-tag-info
+  "Same as read-tag-info, for a tag that has already been read."
+  [^String tag-str]
+  (tag-info (if (= *filter-open* (.charAt tag-str 1)) :filter :expr)
+            (subs tag-str 2 (- (count tag-str) 2))))
 
 (defn peek-rdr [^java.io.Reader rdr]
   (.mark rdr 1)

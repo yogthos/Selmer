@@ -352,7 +352,15 @@
                      :filter-open          \(
                      :filter-close         \)
                      :tag-second           \#
-                     :short-comment-second \%}))))
+                     :short-comment-second \%})))
+  (testing "tags and filters that are passed to render-file for the first time"
+    (is (= "<a>"
+           (render-files {"main.txt" "{% new-tag x|new-filter %}"}
+                         {:x "a"}
+                         {:custom-tags    {:new-tag (tag-handler (fn [[arg] context-map]
+                                                                   (str "<" (render (str "{{" arg "}}") context-map) ">"))
+                                                                 :new-tag)}
+                          :custom-filters {:new-filter identity}})))))
 
 (deftest no-tag
   (is (= "{" (render-file "templates/no_tag.html" {}))))
@@ -360,6 +368,47 @@
 (deftest tags-validation
   (is
     (= "5" (render-file "templates/tags-test.html" {:business {:employees (range 5)}}))))
+
+(deftest validation-skips-comments-and-verbatim
+  (are [expected template] (= expected (render-files {"main.txt" template} {}))
+    "ab"             "a{# {% if x %} {{ y|nope }} \" #}b"
+    "ab"             "a{% comment %} {% if x %} {{ y|nope }} \" {% comment %}{% endcomment %} {% endcomment %}b"
+    "{{ it's \"x }}" "{% verbatim %}{{ it's \"x }}{% endverbatim %}")
+  (is (thrown-with-msg? Exception #"orphan tags: \{% comment %\} on line 2"
+                        (render-files {"main.txt" "a\n{% comment %}b"} {}))))
+
+(deftest validation-messages
+  (let [error (fn [template]
+                (try (render-files {"main.txt" template} {})
+                     (catch clojure.lang.ExceptionInfo ex
+                       [(first (string/split (.getMessage ex) #" for template "))
+                        (map (juxt :tag :line) (:validation-errors (ex-data ex)))])))]
+    (is (= ["The template contains orphan tags: {% if x = 1 %} on line 1, {% for y in z %} on line 2"
+            [["{% if x = 1 %}" 1] ["{% for y in z %}" 2]]]
+           (error "{% if x = 1 %}\n{% for y in z %}")))
+    (is (= ["No closing tag found for the tag {% if x = 1 %} on line 1"
+            [["{% if x = 1 %}" 1]]]
+           (error "{% if x = 1 %}\n{% endfor %}")))
+    (is (= ["Found an orphan closing tag {% endif %} on line 2"
+            [["{% endif %}" 2]]]
+           (error "a\n{% endif %}")))
+    (is (= ["No tag name supplied for the tag {% %} on line 2"
+            [["{% %}" 2]]]
+           (error "a\n{% %}")))))
+
+(deftest validation-line-numbers
+  (are [lines] (thrown-with-msg? Exception #"Unrecognized filter x\|nope .* on line 5 "
+                                 (render-files {"main.txt" (str lines "{{x|nope}}")} {}))
+    "a\nb\nc\nd\n"
+    "{% if\nx\n%}\n{% endif %}\n"
+    "{# a\nb\nc\n#}\n"
+    "{% comment %}\n\n\n{% endcomment %}\n"
+    "{% verbatim %}\n{{\n\n{% endverbatim %}\n")
+  (testing "tags that aren't closed"
+    (is (thrown-with-msg? Exception #"Expected closing delimiter: \{\{ x on line 2 "
+                          (render-files {"main.txt" "a\n{{ x"} {})))
+    (is (thrown-with-msg? Exception #"comment tag was not closed on line 2 "
+                          (render-files {"main.txt" "a\n{# x"} {})))))
 
 (deftest test-now
   (let [date-format "dd MM yyyy"

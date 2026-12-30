@@ -327,20 +327,26 @@
 ;; Primary compile-time parse routine. Work we don't want happening after
 ;; first template render. Vector output from parse* gets memoized by render-file.
 
-(defn parse-input [input & [{:keys [custom-tags custom-filters]}]]
+(defn- add-custom! [{:keys [custom-tags custom-filters]}]
   (swap! expr-tags merge custom-tags)
-  (swap! filters merge custom-filters)
+  (swap! filters merge custom-filters))
+
+(defn parse-input [input & [params]]
+  (add-custom! params)
   (parse* input))
 
-;; File-aware parse wrapper.
+;; File-aware parse wrapper. The custom tags and filters have to be there before
+;; the template is preprocessed, since that's when files are validated.
 
 (defn parse-file [file params]
-  (-> file preprocess-template (java.io.StringReader.) (parse-input params)))
+  (add-custom! params)
+  (-> file preprocess-template (java.io.StringReader.) parse*))
 
 ;; File-aware parse wrapper for string.
 
 (defn parse-str [input params]
-  (-> (char-array input) preprocess-template (java.io.StringReader.) (parse-input params)))
+  (add-custom! params)
+  (-> (char-array input) preprocess-template (java.io.StringReader.) parse*))
 
 (defn parse [parse-fn input & [{:keys [tag-open tag-close filter-open filter-close tag-second short-comment-second]
                                 :or   {tag-open             *tag-open*
