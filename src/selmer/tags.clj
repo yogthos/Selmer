@@ -190,10 +190,12 @@
       [#(comparator (parse-number-value %1) (parse-number-value %2)) p1 p2]
 
       (num? p1)
-      [#(comparator (parse-number-value p1) (parse-number-value %)) nil p2]
+      (let [n (parse-number-value p1)]
+        [#(comparator n (parse-number-value %)) nil p2])
 
       (num? p2)
-      [#(comparator (parse-number-value %) (parse-number-value p2)) p1 nil])))
+      (let [n (parse-number-value p2)]
+        [#(comparator (parse-number-value %) n) p1 nil]))))
 
 (defn numeric-expression-evaluation [[comparator context-key1 context-key2]]
   ; Parse the filter bodies first and close over them.
