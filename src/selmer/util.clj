@@ -190,15 +190,12 @@
                       (check-tag-args)
                       (re-seq (content-pattern tag-type text))
                       (remove empty?)
-                      (map (fn [^String s] (.trim s))))
-        tag-info (merge {:tag-type tag-type}
-                        (if (= :filter tag-type)
-                          {:tag-value (first content)}
-                          {:tag-name (keyword (first content))
-                           :args     (next content)}))]
-    (when *tags*
-      (swap! *tags* conj tag-info))
-    tag-info))
+                      (map (fn [^String s] (.trim s))))]
+    (merge {:tag-type tag-type}
+           (if (= :filter tag-type)
+             {:tag-value (first content)}
+             {:tag-name (keyword (first content))
+              :args     (next content)}))))
 
 (defn read-tag-info [rdr]
   (let [buf      (StringBuilder.)
@@ -211,10 +208,14 @@
                          (= *tag-close* ch2)))
         (.append buf ch1)
         (recur ch2 (read-char rdr))))
-    (tag-info tag-type (.toString buf))))
+    (let [tag (tag-info tag-type (.toString buf))]
+      (when *tags*
+        (swap! *tags* conj tag))
+      tag)))
 
 (defn parse-tag-info
-  "Same as read-tag-info, for a tag that has already been read."
+  "Same as read-tag-info, for a tag that has already been read. It isn't added to
+  the tags of the template."
   [^String tag-str]
   (tag-info (if (= *filter-open* (.charAt tag-str 1)) :filter :expr)
             (subs tag-str 2 (- (count tag-str) 2))))
@@ -223,7 +224,7 @@
   "Returns the tags for all the variables like {{ foo|upper }} in a string."
   [s]
   (when (has-variable? s)
-    (map parse-tag-info (re-seq (variable-pattern) s))))
+    (mapv parse-tag-info (re-seq (variable-pattern) s))))
 
 (defn peek-rdr [^java.io.Reader rdr]
   (.mark rdr 1)

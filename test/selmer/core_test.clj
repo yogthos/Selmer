@@ -5,7 +5,7 @@
             [selmer.tags :refer :all]
             [selmer.filters :refer :all :exclude [add-filter!]]
             [selmer.parser :refer :all]
-            [selmer.temp-files :refer [render-files]]
+            [selmer.temp-files :refer [render-files with-files]]
             [selmer.template-parser :refer :all]
             [selmer.util :refer :all]
             [clojure.java.io :as io]
@@ -1848,6 +1848,129 @@
                                     {% endifequal %}
                                   {% endwith %}")))))
 
+(deftest known-variables-without-literals
+  (testing "strings, numbers and keywords"
+    (are [template] (= #{:x} (known-variables template))
+      "{{x}}{{\"foo\"|upper}}"
+      "{{x}}{{5|add:3}}"
+      "{{x}}{{1.5}}"
+      "{% if x = 5.5 %}{% endif %}"
+      "{% if x > -5 %}{% endif %}"
+      "{% if x = :foo %}{% endif %}"
+      "{% if x %}{% elif x = 2.5 %}{% endif %}"
+      "{% ifequal x -1.5 %}{% endifequal %}"
+      "{% ifunequal x :foo %}{% endifunequal %}"
+      "{% firstof x \"foo\" 5 %}"
+      "{% sum x \\1 \\1.1 %}"
+      "{% with foo=\"a=b\" bar=5 %}{{foo}}{{bar}}{{x}}{% endwith %}"
+      "{% for foo in \"abc\" %}{{foo}}{{x}}{% endfor %}"
+      "{% script x type=\"module\" async=\"true\" %}"
+      "{% style x %}"
+      "{% if x|default:\"{{foo}}\" %}{% endif %}"
+      "{% ifequal x \"{{foo}}\"|upper %}{% endifequal %}"
+      "{% with foo=\"{{bar}}\"|upper %}{{x}}{% endwith %}"))
+  (testing "names, formats and text"
+    (are [template] (= #{:x} (known-variables template))
+      "{% block foo %}{{x}}{% endblock foo %}"
+      "{% block foo %}{{block.super}}{{x}}{% endblock %}"
+      "{% for foo in x %}{% endfor foo %}"
+      "{% cycle foo bar %}{{x}}"
+      "{% now yyyy-MM-dd %}{{x}}"
+      "{% comment %}{{foo}}{% endcomment %}{{x}}"
+      "{# {{foo}} #}{{x}}"
+      "{% verbatim %}{{foo}}{% endverbatim %}{{x}}"))
+  (testing "words that are only operators in some places"
+    (are [expected template] (= expected (known-variables template))
+      #{:x :y}   "{% if not any x y %}{% endif %}"
+      #{:x :y}   "{% if x %}{% elif all x y %}{% endif %}"
+      #{:any}    "{% if any %}{% endif %}"
+      #{:all}    "{% if not all %}{% endif %}"
+      #{:x :all} "{% if x = all %}{% endif %}")))
+
+(deftest known-variables-in-args
+  (testing "args of filters"
+    (are [template] (= #{:x :y} (known-variables template))
+      "{{x|default:@y}}"
+      "{{x|default:\"@y.z\"}}"
+      "{{\"foo\"|replace:@x:@y}}"
+      "{% if x|default:@y %}{% endif %}"
+      "{% ifequal x|default:@y \"foo\" %}{% endifequal %}"
+      "{% with z=x|default:@y %}{{z}}{% endwith %}"
+      "{% for z in x|sort-by:@y %}{{z}}{% endfor %}"
+      "{% for z in x %}{{z|default:@y}}{{y|default:@z}}{% endfor %}"))
+  (testing "attributes of the script tag"
+    (is (= #{:x :y :z} (known-variables "{% script x async=y defer = z|not-empty %}"))))
+  (testing "args of custom tags"
+    (let [opts {:custom-tags {:custom (tag-handler (fn [_ _] "") :custom)}}]
+      (are [expected args] (= expected (known-variables (str "{% custom " args " %}") opts))
+        #{:x}             "{{x}}"
+        #{:x}             "{{ x.y|upper }}"
+        #{:x :y}          "{{x|default:@y}}"
+        #{:x :y}          "a{{x}}b{{y}}"
+        #{:x :y}          "@x.a @y"
+        #{:x :y}          "x y.z"
+        #{}               "\"{{x}}\" \"@y\" 5 -5.5 :foo"
+        #{:x :y :z}       "a={{x}} b=@y c=z d=\"e=f\""
+        #{:x}             "a=\"b {{x}}\""
+        #{:x :y}          "{{x}}={{y}}"
+        #{:x :y :z}       "x + y * z"
+        #{:x :y}          "not x | y"
+        #{:any}           "{{any}} any"
+        #{}               "@ a= b=\"\"")
+      (is (= #{:x} (known-variables "[% custom [{ x }] %]" (assoc opts :tag-open \[ :tag-close \]))))
+      (is (= #{:xs :y}
+             (known-variables "{% for x in xs %}{% custom {{x}} @x x {{y}} %}{% endfor %}" opts)))))
+  (testing "examples from #306"
+    (add-tag! :ifendswith (fn [_ _ _] "") :else :endifendswith)
+    (are [expected template] (= expected (known-variables template))
+      #{:var :other-var} "{% if {{var}} %}{{other-var}}{% endif %}"
+      #{:var}            "{% ifendswith {{var}} \"foo\" %}{{var}} ends with foo!{% endifendswith %}"
+      #{:var1 :var2}     "{% ifendswith var1 \"foo\" %}{{var2}} ends with foo!{% endifendswith %}"
+      #{:var1 :var2}     "{% ifendswith @var1 \"foo\" %}{{var2}} ends with foo!{% endifendswith %}")
+    (remove-tag! :ifendswith)))
+
+(deftest known-variables-scope
+  (testing "for"
+    (are [expected template] (= expected (known-variable-paths template))
+      #{[:xs]}       "{% for x in xs %}{% for y in x.ys %}{{x.a}}{{y}}{% endfor %}{{x.a}}{% endfor %}"
+      #{[:xs] [:ys]} "{% for x in xs %}{% for y in ys %}{{forloop.parentloop.first}}{% endfor %}{{forloop.first}}{% endfor %}"
+      #{[:xs] [:x]}  "{{x}}{% for x in xs %}{{x}}{% endfor %}"
+      #{[:xs] [:x]}  "{% for x in xs %}{{x}}{% endfor %}{{x}}"
+      #{[:x]}        "{% for x in x %}{{x}}{% endfor %}"))
+  (testing "there's no item in the empty part of a loop"
+    (are [expected template] (= expected (known-variable-paths template))
+      #{[:xs] [:x]}  "{% for x in xs %}{{x}}{% empty %}{{x}}{% endfor %}"
+      #{[:xs] [:ys]} "{% for x in xs %}{% for y in ys %}{% empty %}{{x}}{% endfor %}{{x}}{% endfor %}"))
+  (testing "with"
+    (are [expected template] (= expected (known-variable-paths template))
+      #{[:a] [:b]}    "{% with x=a y=b %}{{x}}{{y}}{% endwith %}"
+      #{[:a]}         "{% with x = a %}{{x}}{% endwith %}"
+      #{[:a]}         "{% with x=a y=x %}{{y}}{% endwith %}"
+      #{[:x]}         "{% with x=x|upper %}{{x}}{% endwith %}"
+      #{[:a] [:b]}    "{% with x=a %}{% with y=b %}{{x}}{{y}}{% endwith %}{{x}}{% endwith %}"
+      #{[:a] [:xs]}   "{% with x=a %}{% for y in xs %}{{x}}{{y}}{% endfor %}{{x}}{% endwith %}"
+      #{[:a] [:x :z]} "{% with x.y=a %}{{x.y}}{{x.y.w}}{{x.z}}{% endwith %}")))
+
+(deftest known-variables-in-other-templates
+  (testing "include"
+    (is (= #{:url :gridid} (known-variables "{% include \"templates/snippet.html\" %}")))
+    ;; url and gridid are only used as the defaults
+    (is (= #{:url :gridid :x}
+           (known-variables "{% include \"templates/snippet.html\" with url=\"a\" gridid=x %}"))))
+  (with-files {"base.txt" "{% block a %}{{x}}{% endblock %}{% block b %}{{y}}{% endblock %}"
+               "item.txt" "{{item.name}}{{z}}"}
+    (fn [{:keys [custom-resource-path]}]
+      (binding [*custom-resource-path* (str custom-resource-path)]
+        (testing "extends"
+          (is (= #{:y :z} (known-variables "{% extends \"base.txt\" %}{% block a %}{{z}}{% endblock %}")))
+          (is (= #{:x :y} (known-variables "{% extends \"base.txt\" %}{% block a %}{{block.super}}{% endblock %}"))))
+        (testing "variables that are set around an include"
+          (is (= #{:items :z} (known-variables "{% for item in items %}{% include \"item.txt\" %}{% endfor %}"))))
+        (testing "tags are only there once"
+          (is (= [:for nil nil :endfor]
+                 (->> (parse parse-str "{% for item in items %}{% include \"item.txt\" %}{% endfor %}")
+                      meta :all-tags (map :tag-name)))))))))
+
 (deftest debug-test
   (is (str/includes? (render "{% debug %}" {:debug-value 1})
                      "debug-value"))
@@ -1916,7 +2039,20 @@
       "<< picks up local values even if they are nil")
 
   (is (= "false" (let [y false] (<< "{{y}}")))
-      "<< picks up local values even if they are false"))
+      "<< picks up local values even if they are false")
+
+  (testing "variables and literals in filters and tags"
+    (is (= "1" (let [x nil, z 1] (<< "{{x|default:@z}}"))))
+    (is (= "yes" (let [x 5.5] (<< "{% if x = 5.5 %}yes{% endif %}"))))
+    (is (= "yes" (let [all true] (<< "{% if all %}yes{% endif %}"))))
+    (is (= "12" (let [foo 1, bar 2] (<< "{% with a=foo b=bar %}{{a}}{{b}}{% endwith %}"))))
+    (is (= "8" (<< "{{5|add:3}}")))
+    (is (= "2" (as-> 1 $ (inc $) (<< "{{$}}"))))
+    (is (= "" (<< "{{0.x}}"))))
+
+  (testing "other templates"
+    (is (= (render "{% include \"templates/snippet.html\" %}" {:url "a" :gridid "b"})
+           (let [url "a", gridid "b"] (<< "{% include \"templates/snippet.html\" %}"))))))
 
 (deftest resolve-arg-test
   (is (= "John"

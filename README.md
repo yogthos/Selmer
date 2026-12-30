@@ -169,7 +169,20 @@ To list the declared variables in the template:
 ```clojure
 (known-variables "{{name}}")
 =>#{:name}
+
+(known-variables "{% for user in users %}{{user.name|default:@unknown}}{% endfor %}")
+=>#{:users :unknown}
 ```
+
+Variables that are set by the template, like `user`, aren't a part of the result. Selmer can't tell what a custom tag does
+with its args, so anything in them that could be the name of a variable is:
+
+```clojure
+(known-variables "{% custom-tag {{foo|upper}} @bar baz \"text\" 5 %}")
+=>#{:foo :bar :baz}
+```
+
+Use `known-variable-paths` to get `[:user :name]` instead of `:user` for `{{user.name}}`.
 
 #### \*\*Important\*\*
 

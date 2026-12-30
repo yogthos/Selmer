@@ -8,12 +8,10 @@
   means the first time we see a template *at runtime*, not the
   implementation's compile-time. "
   (:require
-   [clojure.set :as set]
-   [clojure.string :as string]
    [selmer.template-parser :refer [preprocess-template]]
    [selmer.filters :refer [filters]]
-   [selmer.filter-parser :refer [compile-filter-body literal? lookup-args
-                                 split-value parse-literal]]
+   [selmer.filter-parser :refer [compile-filter-body literal? lookup-args parse-literal
+                                 variable-paths]]
    [selmer.tags :refer :all]
    [selmer.util :refer :all]
    [selmer.validator :refer [validation-error]]
@@ -396,77 +394,74 @@
       (parse-fn input params)
       {:all-tags @*tags*})))
 
-(defn- parse-variable-paths
-  "
-  takes in vals like: \"person.name|capitalize\"
-  and produces [:person :name]
-  "
-  [arg]
-  (some-> arg split-value first parse-accessor))
+(defn- in-scope?
+  "Checks if a path leads to something that was set by a for or a with tag."
+  [scope path]
+  (some #(contains? scope %) (rest (reductions conj [] path))))
 
-;; List of variables in a template file
-(defn ^:private parse-variables [tags]
-  (loop [vars        #{}
-         nested-keys #{}
-         tags        tags]
-    (if-let [{:keys [tag-type tag-name tag-value args] :as tag} (first tags)]
-      (cond
-        (= :filter tag-type) (let [v               (parse-variable-paths tag-value)
-                                   should-add-var? (when (vector? v)
-                                                     (not (contains? nested-keys (first v))))
-                                   updated-vars    (cond-> vars
-                                                     should-add-var? (conj v))]
-                               (recur
-                                updated-vars
-                                nested-keys
-                                (rest tags)))
-        (= :for tag-name)    (let [[ids [_ items]] (aggregate-args args)]
-                               (recur
-                                (conj vars (parse-variable-paths items))
-                                (conj (set (map keyword ids)) :forloop)
-                                (rest tags)))
+(defn- add-variables
+  "Adds the variables in the values of a tag, unless a tag around it sets them."
+  [{:keys [scopes] :as state} values]
+  (update state :paths into
+          (comp (mapcat variable-paths)
+                (remove #(in-scope? (peek scopes) %)))
+          values))
 
-        (= :with tag-name)   (let [[id value] (string/split (first args) #"=")]
-                               (recur
-                                (conj vars (parse-variable-paths value))
-                                #{(keyword id)}
-                                (rest tags)))
+(defn- push-scope [state]
+  (update state :scopes #(conj % (peek %))))
 
-        (contains? #{:endfor :endwith} tag-name) (recur vars #{} (rest tags))
+(defn- pop-scope [state]
+  ;; a custom tag can also end with endfor or endwith
+  (update state :scopes #(if (next %) (pop %) %)))
 
-        :else
-        (let [special-syms   #{nil :not :all :any :< :> := :<= :>=}
-              should-remove? (fn [[var-head :as var]]
-                               (or
-                                (special-syms var-head)
-                                (nested-keys  var-head)))]
+(defn- set-variable [state path]
+  (update state :scopes #(conj (pop %) (conj (peek %) path))))
 
-          (recur (set/union
-                  vars
-                  (->> args
-                       (filter (complement literal?))
-                       (map parse-variable-paths)
-                       (remove should-remove?)
-                       set))
-                 nested-keys
-                 (rest tags))))
-      vars)))
+(defn- read-variables
+  "Adds the variables of a tag to :paths. The ones that are set by the tags around
+  it are in the last one of the :scopes."
+  [state {:keys [tag-type tag-name tag-value args] :as tag}]
+  (case tag-name
+    :for
+    (let [[ids [_ items]] (aggregate-args args)]
+      (reduce set-variable
+              (-> state (add-variables [items]) push-scope)
+              (cons [:forloop] (map parse-accessor ids))))
 
-(defn known-variable-paths [input & [opts]]
-  (->> (or opts {})
-       (parse parse-input (java.io.StringReader. input))
-       meta
-       :all-tags
-       parse-variables))
+    ;; there are no items in this part of the loop
+    :empty
+    (-> state pop-scope push-scope)
 
-(defn known-variables [input & [opts]]
-  (->> (or opts {})
-       (parse parse-input (java.io.StringReader. input))
-       meta
-       :all-tags
-       parse-variables
-       (map first)
-       (into #{})))
+    ;; each value can use the variables in front of it
+    :with
+    (reduce (fn [state [id value]]
+              (-> state (add-variables [value]) (set-variable (parse-accessor id))))
+            (push-scope state)
+            (partition 2 (tokenize-tag-args args)))
+
+    (:endfor :endwith)
+    (pop-scope state)
+
+    (add-variables state (if (= :filter tag-type) [tag-value] (variable-args tag)))))
+
+(defn- parse-variables [input params]
+  (parse-str input params)
+  (:paths (reduce read-variables
+                  ;; {{block.super}} looks like a variable, but it's not one
+                  {:paths #{} :scopes [#{[:block :super]}]}
+                  @*tags*)))
+
+(defn known-variable-paths
+  "Returns a set with the paths of all the variables in a template, e.g. [:foo :bar]
+  for {{foo.bar}}. Variables that are set by the template aren't in it."
+  [input & [opts]]
+  (parse parse-variables input opts))
+
+(defn known-variables
+  "Returns a set with the names of all the variables in a template. See
+  known-variable-paths."
+  [input & [opts]]
+  (into #{} (map first) (known-variable-paths input opts)))
 
 (defmacro ^:no-doc env-map
   "Puts &env into a map."
@@ -488,6 +483,7 @@
   e.g. (let [a 1] (<< \"{{a}} + {{a}} = 2\")) ;;=> \"1 + 1 = 2\" "
   [s]
   `(->> (known-variables ~s)
+        (filter keyword?)
         (mapv #(resolve-var-from-kw ~*ns* (env-map) %))
         (apply merge)
         (render ~s)))

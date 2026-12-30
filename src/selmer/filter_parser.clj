@@ -74,15 +74,20 @@ to the filters. Only strips enclosing doublequotes for now."
           (get m (name k))))
       v)))
 
+(defn- reference-path
+  "Returns the path for an argument like @foo.bar, or nil if it's a literal."
+  [^String arg]
+  (when (and (> (count arg) 1) (.startsWith arg "@"))
+    (parse-accessor (subs arg 1))))
+
 (defn lookup-args
   "Given a context map, return a function that accepts a filter
   argument and if it begins with @, return the value from the
   context map instead of treating it as a literal."
   [context-map]
-  (fn [^String arg]
-    (if (and (> (count arg) 1) (.startsWith arg "@"))
-      (let [accessor (parse-accessor (subs arg 1))
-            value    (reduce get-accessor context-map accessor)]
+  (fn [arg]
+    (if-let [accessor (reference-path arg)]
+      (let [value (reduce get-accessor context-map accessor)]
         ;; nil can be the value too, it's only a literal if there's nothing there
         (if (nil? value)
           (get-in context-map accessor arg)
@@ -97,6 +102,14 @@ to the filters. Only strips enclosing doublequotes for now."
     (safe-value? x) (str (second x))
     :else           (escape-html* (str x))))
 
+(defn- split-filter
+  "Splits a string like \"pluralize:y:ies\" into the name of a filter and its
+  arguments."
+  [s]
+  ;; Ignore colons inside doublequotes
+  (let [[filter-name & args] (re-seq #"(?:[^:\"]|\"[^\"]*\")+" s)]
+    (cons filter-name (fix-filter-args args))))
+
 (defn filter-str->fn
   "Turns a filter string like \"pluralize:y:ies\" into a function that
 expects a value obtained from a context map or from a previously
@@ -106,10 +119,7 @@ Filters get the plain value when it's marked as [:safe value]. Filters that
 add HTML get their input escaped, unless it's marked as safe, and their
 result is marked as safe."
   [s]
-  (let [[filter-name & args]
-        ;; Ignore colons inside doublequotes
-        (re-seq #"(?:[^:\"]|\"[^\"]*\")+" s)
-        args   (fix-filter-args args)
+  (let [[filter-name & args] (split-filter s)
         filter (get-filter filter-name)]
     (if filter
       (if (:selmer/adds-html (meta filter))
@@ -162,14 +172,33 @@ result is marked as safe."
        (re-seq #"\w*(?:[^|\"]|\"[^\"]*\")+")
        (map str/trim)))
 
-(defn- context-arg?
-  "True if any of the filters takes an argument from the context map, e.g. add:@foo."
+(defn- context-args
+  "Returns the paths of the filter arguments that are taken from the context map,
+  e.g. add:@foo."
   [filter-strs]
-  (boolean
-    (some (fn [s]
-            (some #(re-matches #"@.+" %)
-                  (fix-filter-args (rest (re-seq #"(?:[^:\"]|\"[^\"]*\")+" s)))))
-          filter-strs)))
+  (->> filter-strs
+       (mapcat (comp rest split-filter))
+       (keep reference-path)))
+
+(defn- constant?
+  "True for the values that a tag doesn't look up in the context map, which are
+  strings, numbers, keywords like :foo, and the numbers of the sum tag like \\5."
+  [val]
+  (or (literal? val)
+      (re-matches #"-?[0-9]*\.?[0-9]+|[:\\].*" val)))
+
+(defn variable-paths
+  "Returns the paths that a string like foo.bar|filter:@baz looks up in the
+  context map, which are [:foo :bar] and [:baz]. The result is the same for
+  {{foo.bar|filter:@baz}}."
+  [s]
+  (if (str/starts-with? (str s) (str u/*tag-open* u/*filter-open*))
+    (mapcat (comp variable-paths :tag-value) (u/variable-tags s))
+    (let [[val & filter-strs] (some-> s split-value)
+          paths               (context-args filter-strs)]
+      (if (or (nil? val) (constant? val))
+        paths
+        (cons (parse-accessor val) paths)))))
 
 (defn compile-filter-body
   "Turns a string like foo|filter1:x|filter2:y into a fn that expects a
@@ -186,7 +215,7 @@ result is marked as safe."
          accessor (parse-accessor val)
          filters  (map filter-str->fn filter-strs)]
      (if (literal? val)
-       (let [escape-literal? (context-arg? filter-strs)]
+       (let [escape-literal? (boolean (seq (context-args filter-strs)))]
          (fn [context-map]
            (let [x (apply-filters
                      (parse-literal val)

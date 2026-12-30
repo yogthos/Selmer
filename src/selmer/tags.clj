@@ -3,7 +3,7 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [literal? parse-literal safe-filter compile-filter-body get-accessor escape-html escape-html*]]
+    [selmer.filter-parser :refer [arg-values literal? parse-literal safe-filter compile-filter-body get-accessor escape-html escape-html*]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
   (:import [selmer.node TextNode]))
@@ -546,6 +546,35 @@
     :safe :endsafe
     :comment :endcomment
     :verbatim :endverbatim})
+
+(defn- if-operands
+  "Returns the args of an if tag that are values. Words like any can be a variable
+  too, so it depends on where they are. See if-condition-fn."
+  [args]
+  (let [[arg & more :as args] (if (= "not" (first args)) (rest args) args)]
+    (cond
+      (and more (#{"any" "all"} arg)) more
+      (= 3 (count args))              (take-nth 2 args)
+      :else                           args)))
+
+(defn variable-args
+  "Returns the args of a tag that it can look up in the context map. The rest are
+  names, text and options that only mean something to the tag. The args of for and
+  with aren't here, since they also set variables."
+  [{:keys [tag-name args]}]
+  (case tag-name
+    (:if :elif)                         (if-operands args)
+    (:ifequal :ifunequal :firstof :sum) args
+    :style                              (take 1 args)
+    :script                             (cons (first args)
+                                              (map second (partition 2 (tokenize-tag-args (rest args)))))
+    ;; It's not known what a custom tag does with its args, so they could all be
+    ;; variables, except for operators. They can also look like foo=bar or @bar.
+    (when-not (built-in-tags tag-name)
+      (->> args
+           (remove #(re-matches #"not|any|all|[^\p{L}\p{N}_]+" %))
+           (mapcat arg-values)
+           (map #(str/replace % #"^([\w:.-]+=)?@?" ""))))))
 
 ;;helpers for custom tag definition
 (defn render-tags [context-map tags]
