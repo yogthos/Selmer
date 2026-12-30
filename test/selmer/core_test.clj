@@ -1977,6 +1977,13 @@
     (is (= "<br />bar<br />baz"
            (render "{{foo|linebreaks-br|safe}}" {:foo "\nbar\nbaz"})))))
 
+(deftest linebreaks-in-text-from-a-form
+  (testing "browsers send \\r\\n"
+    (is (= "<p>foo</p><p>bar<br />baz</p>"
+           (render "{{x|linebreaks|safe}}" {:x "foo\r\n\r\nbar\r\nbaz"})))
+    (is (= "foo<br /><br />bar"
+           (render "{{x|linebreaks-br|safe}}" {:x "foo\r\n\r\nbar"})))))
+
 (deftest linebreaks-escape-input
   (let [x "<b>\n&"]
     (is (= "<p>&lt;b&gt;<br />&amp;</p>" (render "{{x|linebreaks|safe}}" {:x x})))

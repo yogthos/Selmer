@@ -390,7 +390,7 @@ map. The rest of the arguments are optional and are always strings."
             (adds-html
              (fn [s]
                (let [s  (str s)
-                     br (s/replace s #"\n" "<br />")
+                     br (s/replace s #"\r?\n" "<br />")
                      p  (s/replace br #"<br /><br />" "</p><p>")
                      c  (s/replace p #"<p>$" "")]
                  (if (re-seq #"</p>$" c)
@@ -401,7 +401,7 @@ map. The rest of the arguments are optional and are always strings."
             (adds-html
              (fn [s]
                (let [s (str s)]
-                 (s/replace s #"\n" "<br />"))))
+                 (s/replace s #"\r?\n" "<br />"))))
 
             ;;; Display text with line numbers
             :linenumbers
