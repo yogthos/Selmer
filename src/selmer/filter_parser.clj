@@ -70,16 +70,40 @@ to the filters. Only strips enclosing doublequotes for now."
          (strip-doublequotes s))
        args))
 
+(defn- lookup
+  "Same as get, except that a sorted map can have keys that can't be compared with k. That's
+  an error for get, but it only means that k isn't one of them."
+  [m k not-found]
+  (try
+    (get m k not-found)
+    (catch ClassCastException e
+      (if (or (sorted? m) (instance? java.util.SortedMap m))
+        not-found
+        (throw e)))))
+
+(defn- string-key
+  "Returns the string for a keyword, or nil for any other key."
+  [k]
+  (when (keyword? k)
+    (if-let [n (namespace k)]
+      (str n "/" (name k))
+      (name k))))
+
 (defn get-accessor
   "Returns the value of `k` from map `m`, either as a keyword or string lookup."
   [m k]
-  (let [v (get m k)]
+  (let [v (lookup m k nil)]
     (if (nil? v)
-      (when (keyword? k)
-        (if-let [n (namespace k)]
-          (get m (str n "/" (name k)))
-          (get m (name k))))
+      (when-let [s (string-key k)]
+        (lookup m s nil))
       v)))
+
+(defn- has-nil?
+  "Checks if `k` is in the map with nil as the value, either as a keyword or a string."
+  [m k]
+  (or (nil? (lookup m k ::missing))
+      (when-let [s (string-key k)]
+        (nil? (lookup m s ::missing)))))
 
 (defn- reference-path
   "Returns the path for an argument like @foo.bar, or nil if it's a literal."
@@ -94,10 +118,11 @@ to the filters. Only strips enclosing doublequotes for now."
   [context-map]
   (fn [arg]
     (if-let [accessor (reference-path arg)]
-      (let [value (reduce get-accessor context-map accessor)]
+      (let [parent (reduce get-accessor context-map (butlast accessor))
+            value  (get-accessor parent (last accessor))]
         ;; nil can be the value too, it's only a literal if there's nothing there
-        (if (nil? value)
-          (get-in context-map accessor arg)
+        (if (and (nil? value) (not (has-nil? parent (last accessor))))
+          arg
           value))
       arg)))
 

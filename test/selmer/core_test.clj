@@ -1708,7 +1708,44 @@
     (is (= "quux" (render "{{name|default:@foo.bar}}" {"foo" {"bar" "quux"}})))
     (is (= "quux" (render "{{name|default:@foo.bar}}" {:foo {"bar" "quux"}}))))
   (testing "nil isn't the same as a missing value"
-    (is (= "" (render "{{name|default:@foo}}" {:foo nil})))))
+    (is (= "" (render "{{name|default:@foo}}" {:foo nil})))
+    (are [context-map] (= "" (render "{{name|default:@foo.bar}}" context-map))
+      {:foo {:bar nil}}
+      {:foo {"bar" nil}}
+      {"foo" {:bar nil}}
+      {"foo" {"bar" nil}}
+      {"foo" (sorted-map "bar" nil)})
+    (are [context-map] (= "@foo.bar" (render "{{name|default:@foo.bar}}" context-map))
+      {:foo nil}
+      {"foo" nil}
+      {"foo" {"baz" nil}}
+      {"foo" (sorted-map "baz" nil)})))
+
+(deftest sorted-map-lookup
+  (testing "the keys are compared, so a keyword can't be looked up in a map with strings"
+    (are [expected s context-map] (= expected (render s context-map))
+      "1"    "{{m.a}}"               {:m (sorted-map "a" 1)}
+      "1"    "{{m.a/b}}"             {:m (sorted-map "a/b" 1)}
+      "2"    "{{m.a.b}}"             {:m (sorted-map "a" (sorted-map "b" 2))}
+      "1"    "{{m.0}}"               {:m (sorted-map 0 1)}
+      "1"    "{{m.a}}"               {:m (sorted-map-by #(compare (name %1) (name %2)) "a" 1)}
+      "1"    "{{m.a}}"               {:m (java.util.TreeMap. {"a" 1})}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map :a 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map "a" 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map 0 1)}
+      "b"    "{{m.0|default:b}}"     {:m (sorted-map :a 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-set "b")}
+      "b"    "{{b|default:b}}"       (sorted-map :a 1)
+      "1"    "{{b|default:@m.a}}"    {:m (sorted-map "a" 1)}
+      "@m.b" "{{b|default:@m.b}}"    {:m (sorted-map :a 1)}
+      "@b"   "{{b|default:@b}}"      (sorted-map :a 1)
+      "3"    "{% sum m.a m.b %}"     {:m (sorted-map "a" 1 "b" 2)}
+      "no"   "{% if m.b %}yes{% else %}no{% endif %}" {:m (sorted-map :a 1)}))
+  (testing "other errors aren't hidden"
+    (is (thrown? ClassCastException
+                 (render "{{m.a}}" {:m (reify clojure.lang.ILookup
+                                         (valAt [_ k] (throw (ClassCastException. (str k))))
+                                         (valAt [_ k _] (throw (ClassCastException. (str k)))))})))))
 
 (deftest filter-get-tests
   (is (= "bar"
