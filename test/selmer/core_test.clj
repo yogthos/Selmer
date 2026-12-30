@@ -1918,6 +1918,38 @@
   (is (= (fix-line-sep "Hello, World!\n") (render-file "foo.html" {:name "World"})))
   (set-resource-path! nil))
 
+(deftest template-reloading
+  (doseq [dir-name ["templates" "my templates" "a+b" "a%20b" "c#"]]
+    (testing (str "in the directory " dir-name)
+      (with-files {}
+        (fn [{:keys [custom-resource-path]}]
+          (let [file (io/file (io/as-file custom-resource-path) dir-name "main.txt")
+                opts {:custom-resource-path (io/as-url (.getParentFile file))
+                      :cache                true}
+                save (fn [content time]
+                       (spit file content)
+                       (.setLastModified file time))]
+            (io/make-parents file)
+            (save "old" 1000000000000)
+            (is (= ["old" "old" "old"]
+                   (vec (repeatedly 3 #(render-file "main.txt" {} opts)))))
+            (save "new" 1100000000000)
+            (is (= "new" (render-file "main.txt" {} opts)))))))))
+
+(deftest resource-paths-with-special-characters
+  (testing "# and ? aren't the end of the path"
+    (with-files {"c#.txt" "1"}
+      (fn [opts]
+        (is (= "1" (render-file "c#.txt" {} opts)))))
+    (with-files {}
+      (fn [{:keys [custom-resource-path]}]
+        (let [dir (io/file (io/as-file custom-resource-path) "c#")]
+          (io/make-parents (io/file dir "main.txt"))
+          (spit (io/file dir "main.txt") "1")
+          (is (= "1" (render-file "main.txt" {} {:custom-resource-path (.getPath dir)}))))))
+    (binding [*custom-resource-path* "file:///templates/"]
+      (is (= "file:/templates/what%3F%23.txt" (str (resource-path "what?#.txt")))))))
+
 (deftest safe-filter
   (add-filter! :foo (fn [^String x] [:safe (.toUpperCase x)]))
   (is
