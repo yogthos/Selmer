@@ -1203,6 +1203,14 @@
       "no"  "9007199254740993" 9007199254740992)
     (is (= "no" (render "{% if x = 9007199254740993 %}yes{% else %}no{% endif %}" {:x 9007199254740992})))
     (is (= "yes" (render "{% if x > 1.0E-5 %}yes{% else %}no{% endif %}" {:x 1}))))
+  (testing "long strings of digits don't take a long time"
+    (let [digits (apply str (repeat 1000000 "7"))]
+      (are [expected x y]
+           (= expected (deref (future (render "{% if x = y %}yes{% else %}no{% endif %}" {:x x :y y})) 10000 "timeout"))
+        "yes" digits digits
+        "no"  digits 5
+        "no"  (str digits "x") 5
+        "no"  (str "5." digits) 5)))
   (testing "collections"
     (is (= "yes" (render "{% ifequal x y %}yes{% endifequal %}" {:x [1 2] :y '(1 2)})))
     (is (= "no" (render "{% ifequal x y %}yes{% else %}no{% endifequal %}" {:x [1 2] :y [2 1]})))))

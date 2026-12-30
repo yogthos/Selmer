@@ -144,7 +144,7 @@ result is marked as safe."
 (defn literal? [^String val]
   (or
     (and (.startsWith val "\"") (.endsWith val "\""))
-    (re-matches #"-?[0-9]*\.?[0-9]+" val)))
+    (re-matches #"-?(?:[0-9]*\.)?[0-9]+" val)))
 
 (defn parse-literal [^String val]
   (if (.startsWith val "\"")

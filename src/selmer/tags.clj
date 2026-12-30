@@ -119,7 +119,7 @@
 (defn- num?
   "Checks if a string is a number. Doubles can look like 1.0E7."
   [v]
-  (and v (re-matches #"-?[0-9]*\.?[0-9]+|-?[0-9]+\.[0-9]+E-?[0-9]{1,3}" v)))
+  (and v (re-matches #"-?(?:[0-9]*\.)?[0-9]+|-?[0-9]+\.[0-9]+E-?[0-9]{1,3}" v)))
 
 (defn- compile-value
   "Compiles an arg that's compared with something, so it's not escaped. It returns
@@ -143,7 +143,11 @@
   [x y]
   (let [x (text x)
         y (text y)]
-    (and (num? x) (num? y) (== (BigDecimal. ^String x) (BigDecimal. ^String y)))))
+    ;; it takes a long time to parse a string with thousands of digits
+    (and (< (+ (count x) (count y)) 200)
+         (num? x)
+         (num? y)
+         (== (BigDecimal. ^String x) (BigDecimal. ^String y)))))
 
 (defn- parse-double-value [v]
   (java.lang.Double/parseDouble v))
