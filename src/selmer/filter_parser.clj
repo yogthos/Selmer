@@ -99,17 +99,16 @@ to the filters. Only strips enclosing doublequotes for now."
       v)))
 
 (defn assoc-accessor
-  "Sets the value for a path, so that it's found by get-accessor. It's the same as assoc-in
-  for maps with keywords. For strings, it keeps the values that are next to the new one."
+  "Sets the value for a path, so that it's found by get-accessor. It's the same as assoc-in,
+  except that a key that's a string in the map is set too, and the values next to it are kept."
   [m [k & path] v]
   (let [v (if path
             (assoc-accessor (get-accessor m k) path v)
             v)
         m (assoc (u/unsorted-map m) k v)
         s (string-key k)]
-    ;; it would be used instead of the nil
-    (if (and s (nil? v) (some? (lookup m s nil)))
-      (assoc m s nil)
+    (if (and s (not= ::missing (lookup m s ::missing)))
+      (assoc m s v)
       m)))
 
 (defn- has-nil?

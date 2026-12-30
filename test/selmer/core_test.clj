@@ -1921,7 +1921,19 @@
       "1 2" "{% with m.a=1 %}{{m.a}} {{m.b}}{% endwith %}"      {"m" {"b" 2}}
       "1 2" "{% with m.a.b=1 %}{{m.a.b}} {{m.a.c}}{% endwith %}" {"m" {"a" {"c" 2}}}
       "1 2" "{% for m.a in xs %}{{m.a}} {{m.b}}{% endfor %}"    {"m" {"b" 2} "xs" [1]}
-      "1 2" "{% with xs.0=1 %}{{xs.0}} {{xs.1}}{% endwith %}"   {"xs" [0 2]})))
+      "1 2" "{% with xs.0=1 %}{{xs.0}} {{xs.1}}{% endwith %}"   {"xs" [0 2]}))
+  (testing "nil in a loop that's inside of another one with the same name"
+    (is (= "(1[][2])" (render "{% for x in xs %}({{x}}{% for x in ys %}[{{x}}]{% endfor %}){% endfor %}"
+                              {"xs" [1] "ys" [nil 2] "x" "outer"}))))
+  (testing "a custom tag gets the same value for the string"
+    (add-tag! :string-keys (fn [ks context-map] (pr-str (map #(get-in context-map (string/split % #"/")) ks))))
+    (try
+      (are [expected s] (= expected (render s {"x" "outer" "xs" [1 nil] "m" {"a" 0 "b" 2}}))
+        "(\"5\")"   "{% with x=\"5\" %}{% string-keys x %}{% endwith %}"
+        "(1)(nil)"  "{% for x in xs %}{% string-keys x %}{% endfor %}"
+        "(\"5\" 2)" "{% with m.a=\"5\" %}{% string-keys m/a m/b %}{% endwith %}"
+        "(nil 2)"   "{% with m.a=nope %}{% string-keys m/a m/b %}{% endwith %}")
+      (finally (remove-tag! :string-keys)))))
 
 (deftest filter-numbers-from-the-context-map
   (are [expected s] (= expected
