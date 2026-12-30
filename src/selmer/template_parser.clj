@@ -155,7 +155,7 @@
 
 (defn rewrite-super [block parent-content]
   (->buf [buf]
-    (let [next-tag (tag-reader (StringReader. block))]
+    (let [next-tag (tag-reader (StringReader. block) false)]
       (loop []
         (when-let [tag (next-tag buf)]
           (if (super-tag? tag)
@@ -191,9 +191,10 @@
             (= "embed" tag-name)
             (.append buf (process-embed next-tag tag-str))
 
+            ;;whitespace control has already been applied to the content
             existing-block
             (consume-block
-             (tag-reader (StringReader. (replace-block next-tag existing-block blocks)))
+             (tag-reader (StringReader. (replace-block next-tag existing-block blocks)) false)
              buf
              (dissoc blocks block-name))
 
@@ -304,7 +305,7 @@
         buf (StringBuilder.)
         [parent blocks]
         (with-open [rdr (reader path)]
-          (let [next-tag (tag-reader rdr)]
+          (let [next-tag (tag-reader rdr *trim-tag-lines*)]
             (loop [blocks (or blocks {})
                    parent nil]
               ;;if the template extends another it's not the root, and the only

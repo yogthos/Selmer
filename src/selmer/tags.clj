@@ -535,6 +535,18 @@
                 :with      [:endwith]
                 :embed     [:endembed]}))
 
+;; Built-in tags that don't have any output of their own, only their content does.
+(def silent-tags
+  #{:if :elif :else :endif
+    :ifequal :endifequal
+    :ifunequal :endifunequal
+    :for :empty :endfor
+    :block :endblock
+    :with :endwith
+    :safe :endsafe
+    :comment :endcomment
+    :verbatim :endverbatim})
+
 ;;helpers for custom tag definition
 (defn render-tags [context-map tags]
   (into {}

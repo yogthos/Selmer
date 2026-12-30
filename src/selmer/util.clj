@@ -108,12 +108,47 @@
 
 (def ^:dynamic *tags* nil)
 
+;; when true, lines that only have tags without any output on them are dropped
+(def ^:dynamic *trim-tag-lines* false)
+
 (defn check-tag-args [args]
   (if (even? (count (filter #{\"} args)))
     args (throw (ex-info (str "malformed tag arguments in " args) {:args args}))))
 
+(defn- trim-dashes
+  "Separates the text between the delimiters of a tag from the dashes used for
+  whitespace control. Returns [left? text right?], so the text in {%- if x %}
+  gives [true \" if x \" false].
+
+  A dash that's a part of something else is left in the text. It can be the end
+  of a filter argument, as in {{xs|join:-}}, or of a line in a comment, as in
+  {#---- comment ----#}."
+  [^String text]
+  (let [left?  (and (.startsWith text "-")
+                    (some? (re-find #"\A-[^-]" text)))
+        right? (and (.endsWith text "-")
+                    (some? (re-find #"[^-]-\z" text))
+                    (nil? (re-find #":[^\s\":|]*-\z" text)))]
+    [left?
+     (if (or left? right?)
+       (subs text (if left? 1 0) (if right? (dec (count text)) (count text)))
+       text)
+     right?]))
+
+(defn split-dashes
+  "Same as trim-dashes, but for the source of a tag."
+  [^String tag-str]
+  (let [end (- (count tag-str) 2)]
+    (if (< end 2)
+      [false tag-str false]
+      (let [[left? text right? :as split] (trim-dashes (subs tag-str 2 end))]
+        (if (or left? right?)
+          [left? (str (subs tag-str 0 2) text (subs tag-str end)) right?]
+          (assoc split 1 tag-str))))))
+
 (defn- tag-info [tag-type text]
-  (let [content  (->> text
+  (let [[_ text] (trim-dashes text)
+        content  (->> text
                       (check-tag-args)
                       (re-seq (if (= :filter tag-type)
                                 #"(?:[^\"]|\"[^\"]*\")+"
@@ -208,7 +243,7 @@
           (recur open (- (.length buf) 2) nil)
 
           (and (= *tag-second* previous) (= *tag-close* ch) (not (neg? start)))
-          (let [tag-name (get-tag-name (.substring buf start))
+          (let [tag-name (-> (.substring buf start) split-dashes second get-tag-name)
                 open     (long (cond
                                  (= closing tag-name) (dec open)
                                  (= opening tag-name) (inc open)

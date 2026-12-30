@@ -43,6 +43,15 @@
   (clear-cache!)
   (reset! cache? false))
 
+(defn trim-tag-lines-on!
+  "Leaves out the lines that only have tags without any output on them, such as
+  {% if x %} or {% endfor %}, instead of rendering them as blank lines."
+  []
+  (alter-var-root #'*trim-tag-lines* (constantly true)))
+
+(defn trim-tag-lines-off! []
+  (alter-var-root #'*trim-tag-lines* (constantly false)))
+
 (defn- append-slash
   "append '/' to the given string unless it already ends with a slash"
   [^String s]
@@ -129,25 +138,28 @@
   " Parses files if there isn't a memoized post-parse vector ready to go,
   renders post-parse vector with passed context-map regardless. Double-checks
   last-modified on files. Uses classpath for filename-or-url path "
-  [filename-or-url context-map & [{:keys [cache custom-resource-path url-stream-handler]
+  [filename-or-url context-map & [{:keys [cache custom-resource-path url-stream-handler trim-tag-lines]
                                    :or   {cache                @cache?
                                           custom-resource-path *custom-resource-path*
-                                          url-stream-handler   *url-stream-handler*}
+                                          url-stream-handler   *url-stream-handler*
+                                          trim-tag-lines       *trim-tag-lines*}
                                    :as   opts}]]
   (binding [*custom-resource-path* (make-resource-path custom-resource-path)
             *url-stream-handler* url-stream-handler]
     (if-let [resource (resource-path filename-or-url)]
-      (let [{:keys [template last-modified]} (get @templates resource)
+      (let [{:keys [template last-modified] :as cached} (get @templates resource)
             ;;for some resources, such as ones inside a jar, it's
             ;;not possible to check the last modified timestamp
             last-modified-time (if (or (nil? last-modified) (pos? last-modified))
                                  (resource-last-modified resource) -1)]
         (check-template-exists resource)
-        (if (and cache last-modified (= last-modified last-modified-time))
+        (if (and cache last-modified (= last-modified last-modified-time)
+                 (= trim-tag-lines (:trim-tag-lines cached)))
           (render-template template context-map)
           (let [template (parse parse-file filename-or-url opts)]
-            (swap! templates assoc resource {:template      template
-                                             :last-modified last-modified-time})
+            (swap! templates assoc resource {:template       template
+                                             :last-modified  last-modified-time
+                                             :trim-tag-lines trim-tag-lines})
             (render-template template context-map))))
       (validation-error
        (str "resource-path for " filename-or-url " returned nil, typically means the file doesn't exist in your classpath.")
@@ -348,13 +360,15 @@
   (add-custom! params)
   (-> (char-array input) preprocess-template (java.io.StringReader.) parse*))
 
-(defn parse [parse-fn input & [{:keys [tag-open tag-close filter-open filter-close tag-second short-comment-second]
+(defn parse [parse-fn input & [{:keys [tag-open tag-close filter-open filter-close tag-second short-comment-second
+                                       trim-tag-lines]
                                 :or   {tag-open             *tag-open*
                                        tag-close            *tag-close*
                                        filter-open          *filter-open*
                                        filter-close         *filter-close*
                                        tag-second           *tag-second*
-                                       short-comment-second *short-comment-second*}
+                                       short-comment-second *short-comment-second*
+                                       trim-tag-lines       *trim-tag-lines*}
                                 :as   params}]]
   (binding [*tag-open*             tag-open
             *tag-close*            tag-close
@@ -362,6 +376,7 @@
             *filter-close*         filter-close
             *tag-second*           tag-second
             *short-comment-second* short-comment-second
+            *trim-tag-lines*       trim-tag-lines
             *tag-second-pattern*   (pattern tag-second)
             *filter-open-pattern*  (pattern "\\" tag-open "\\" filter-open "\\s*")
             *filter-close-pattern* (pattern "\\s*\\" filter-close "\\" tag-close)
