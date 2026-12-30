@@ -4,7 +4,9 @@
   have to be the same as the ones in the path:
 
   - :foo can also be the string \"foo\"
-  - 0 can be the index of a list, or one of the keys 0, :0 and \"0\""
+  - 0 can be the index of a list, or one of the keys 0, :0 and \"0\"
+
+  An argument of a filter is always a string, so \"foo\" and \"0\" can be any of these too."
   (:require
    [selmer.util :as u]))
 
@@ -32,6 +34,10 @@
   [x]
   (or (sequential? x) (instance? java.util.List x)))
 
+(defn- starts-with-digit? [^String s]
+  (and (pos? (.length s))
+       (Character/isDigit (.charAt s 0))))
+
 (declare get-accessor)
 
 (defn- lookup-other
@@ -40,6 +46,9 @@
   (cond
     (nil? m)                not-found
     (keyword? k)            (lookup m (string-key k) not-found)
+    (string? k)             (if (starts-with-digit? k)
+                              (get-accessor m (first (u/fix-accessor [k])) not-found)
+                              (lookup m (keyword k) not-found))
     ;; get has already looked in a vector
     (or (vector? m)
         (not (integer? k))) not-found

@@ -4,6 +4,7 @@ The first argument to the fn is always the value obtained from the context
 map. The rest of the arguments are optional and are always strings."
   (:require
     [clojure.string :as s]
+    [selmer.accessor :refer [get-accessor]]
     [selmer.util :as u])
   (:import
     java.util.Locale
@@ -125,6 +126,20 @@ map. The rest of the arguments are optional and are always strings."
   (when-not (number? x)
     (throw (ex-info (or msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a number."))
                     {:arg x}))))
+
+(defn- sort-key
+  "Returns a function that gets the value to sort an item by. The name can be written like in
+  a tag, but the dots in a key don't have to be escaped."
+  [k]
+  (let [k'   (or (keyword k) k)
+        path (when (string? k) (u/parse-accessor k))]
+    (if (or (nil? path) (= [k'] path))
+      #(get-accessor % k')
+      (fn [item]
+        (let [v (get-accessor item k')]
+          (if (nil? v)
+            (reduce get-accessor item path)
+            v))))))
 
 (defn- adds-html
   "Marks a filter that adds HTML to its input. The value and the arguments are
@@ -487,16 +502,16 @@ map. The rest of the arguments are optional and are always strings."
               (throw-when-expecting-seqable coll)
               (sort coll))
 
-            ;;; Sort by a keyword
+            ;;; Sort by the value for a name like foo or foo.bar
             :sort-by
             (fn [coll k]
               (throw-when-expecting-seqable coll)
-              (sort-by (keyword k) coll))
+              (sort-by (sort-key k) coll))
 
             :sort-by-reversed
             (fn [coll k]
               (throw-when-expecting-seqable coll)
-              (sort-by (keyword k) (comp - compare) coll))
+              (sort-by (sort-key k) (comp - compare) coll))
 
             :sort-reversed
             (fn [coll]
@@ -575,8 +590,9 @@ map. The rest of the arguments are optional and are always strings."
             :name
             name
 
+            ;;; Same as get, but a key can be a keyword or a string like in a tag
             :get
-            get}))
+            get-accessor}))
 
 
 (defn get-filter

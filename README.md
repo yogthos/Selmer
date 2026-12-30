@@ -537,6 +537,14 @@ Similar to drop:
 #### get
 `(render "{{my-map|get:@key}}" {:my-map {:a 1 :b 2} :key :b})` => `2`
 
+The key can be a keyword or a string in the map, or the index of an item in a list:
+
+`(render "{{my-map|get:b}} {{my-list|get:0}}" {:my-map {:a 1 :b 2} :my-list ["x" "y"]})` => `"2 x"`
+
+An optional second parameter is used if the key isn't there:
+
+`(render "{{my-map|get:c:none}}" {:my-map {:a 1 :b 2}})` => `"none"`
+
 #### get-digit
 `(render "{{tis-a-number|get-digit:1}}" {:tis-a-number 12.34567})` => `7`
 
@@ -680,6 +688,12 @@ By default Selmer will HTML escape all variables, The `safe` filter exempts the 
 
 #### sort-by
 `(render "{{ value|sort-by:name }}" {:value [{:name "John"} {:name "Jane"}]})` => `"({:name &quot;Jane&quot;} {:name &quot;John&quot;})"`
+
+The name can be written like the name of a variable, so it can also be the name of a nested value or an index:
+
+`(render "{% for p in people|sort-by:address.city %}{{p.name}} {% endfor %}" {:people [{:name "John" :address {:city "Oslo"}} {:name "Jane" :address {:city "Bergen"}}]})` => `"Jane John "`
+
+`(render "{% for k,v in totals|sort-by:1 %}{{k}}={{v}} {% endfor %}" {:totals {"a" 3 "b" 1 "c" 2}})` => `"b=1 c=2 a=3 "`
 
 #### sort-reversed
 same as sort, but in reverse order

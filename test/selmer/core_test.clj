@@ -769,6 +769,56 @@
         "{% for m in thing|sort-by:@sort-key %}{{m.name}}{% endfor %}"
         {:sort-key :name :thing [{:name "bar"} {:name "foo"} {:name "baz"}]}))))
 
+(deftest sort-by-names
+  (let [rows  (fn [f] (mapv (fn [[id n]] (assoc (f n) :id id)) [["a" 2] ["b" 3] ["c" 1]]))
+        order (fn [k xs]
+                [(render (str "{% for x in xs|sort-by:" k " %}{{x.id}}{% endfor %}") {:xs xs})
+                 (render (str "{% for x in xs|sort-by-reversed:" k " %}{{x.id}}{% endfor %}") {:xs xs})
+                 (render "{% for x in xs|sort-by:@k %}{{x.id}}{% endfor %}" {:xs xs :k k})])]
+    (are [k f] (= ["cab" "bac" "cab"] (order k (rows f)))
+      "n"        (fn [n] {:n n})
+      "n"        (fn [n] {"n" n})
+      "p.q/n"    (fn [n] {:p.q/n n})
+      "p..q/n"   (fn [n] {:p.q/n n})
+      "p..q/n"   (fn [n] {"p.q/n" n})
+      "m.n"      (fn [n] {:m {:n n}})
+      "m.n"      (fn [n] {"m" {"n" n}})
+      "m.n"      (fn [n] {:m (java.util.HashMap. {"n" n})})
+      "m.n"      (fn [n] {:m.n n :m {:n 0}})
+      "m.p..q/n" (fn [n] {:m {:p.q/n n}})
+      "xs.1"     (fn [n] {:xs (list 0 n)})
+      "2024"     (fn [n] {"2024" n}))
+    (testing "a key from the context map"
+      (are [k f] (= "cab" (render "{% for x in xs|sort-by:@k %}{{x.id}}{% endfor %}" {:xs (rows f) :k k}))
+        :n     (fn [n] {:n n})
+        :n     (fn [n] {"n" n})
+        'n     (fn [n] {:n n})
+        :p.q/n (fn [n] {:p.q/n n})
+        2024   (fn [n] {2024 n})))
+    (testing "the order is kept if there's nothing to sort by"
+      (are [k] (= "abc" (render "{% for x in xs|sort-by:@k %}{{x.id}}{% endfor %}" {:xs (rows (fn [n] {:n n})) :k k}))
+        "zz"
+        "n.zz"
+        "z.z"
+        7
+        nil)))
+  (testing "a list of lists"
+    (are [expected s] (= expected (render s {:xs [["a" 2] '("b" 3) ["c" 1]]}))
+      "cab" "{% for x in xs|sort-by:1 %}{{x.0}}{% endfor %}"
+      "bac" "{% for x in xs|sort-by-reversed:1 %}{{x.0}}{% endfor %}"
+      "bac" "{% for x in xs|sort-by-reversed:0|sort-by-reversed:1 %}{{x.0}}{% endfor %}"))
+  (testing "a map"
+    (is (= "c1 a2 b3 " (render "{% for k,v in m|sort-by:1 %}{{k|name}}{{v}} {% endfor %}" {:m {:a 2 :b 3 :c 1}}))))
+  (testing "items with the same value keep their order"
+    (is (= "bdac" (render "{% for x in xs|sort-by:n %}{{x.id}}{% endfor %}"
+                          {:xs [{:id "a" :n 2} {:id "b" :n 1} {:id "c" :n 2} {:id "d" :n 1}]}))))
+  (testing "missing values are first"
+    (is (= "bca" (render "{% for x in xs|sort-by:n %}{{x.id}}{% endfor %}"
+                         {:xs [{:id "a" :n 2} {:id "b"} {:id "c" :n 1}]}))))
+  (testing "it's still a list"
+    (is (= "({:n 1} {:n 2})" (render "{{xs|sort-by:n|safe}}" {:xs [{:n 2} {:n 1}]})))
+    (is (= "()" (render "{{xs|sort-by:n}}" {:xs []})))))
+
 (deftest for-args-test
   (add-filter! :split-on (fn [s separator]
                            (clojure.string/split s (if (= "," separator) #"," #"\|"))))
@@ -2169,6 +2219,42 @@
   (let [data {:x {"a" 1 "b" 2} :ys ["a" "b"]}]
     (is (= "12"
            (render "{% for y in ys %}{{x|get:@y}}{% endfor %}" data)))))
+
+(deftest get-with-any-key
+  (are [expected s] (= expected (render s {:k   {:a 1 :p.q/n 2 :nothing nil}
+                                          :s   {"a" 1 "p.q/n" 2 "nothing" nil}
+                                          :h   (java.util.HashMap. {"a" 1 "p.q/n" 2 "nothing" nil})
+                                          :t   (sorted-map :a 1 :p.q/n 2 :nothing nil)
+                                          :col :a :col-name "a"}))
+    "1111" "{{k|get:a}}{{s|get:a}}{{h|get:a}}{{t|get:a}}"
+    "1111" "{{k|get:@col}}{{s|get:@col}}{{h|get:@col}}{{t|get:@col}}"
+    "1111" "{{k|get:@col-name}}{{s|get:@col-name}}{{h|get:@col-name}}{{t|get:@col-name}}"
+    "2222" "{{k|get:p.q/n}}{{s|get:p.q/n}}{{h|get:p.q/n}}{{t|get:p.q/n}}"
+    "1111" "{{k|get:a:x}}{{s|get:a:x}}{{h|get:a:x}}{{t|get:a:x}}"
+    "xxxx" "{{k|get:zz:x}}{{s|get:zz:x}}{{h|get:zz:x}}{{t|get:zz:x}}"
+    ""     "{{k|get:zz}}{{s|get:zz}}{{h|get:zz}}{{t|get:zz}}"
+    ;; nil is a value too
+    ""     "{{k|get:nothing:x}}{{s|get:nothing:x}}{{h|get:nothing:x}}{{t|get:nothing:x}}")
+  (testing "an index"
+    (are [xs] (= "b b b x" (render "{{xs|get:1}} {{xs|get:@i}} {{xs|get:1:x}} {{xs|get:5:x}}" {:xs xs :i 1}))
+      ["a" "b"]
+      '("a" "b")
+      (map str "ab")
+      "ab"
+      (java.util.ArrayList. ["a" "b"])))
+  (testing "a number in a map"
+    (are [m] (= "a a x" (render "{{m|get:1}} {{m|get:@i}} {{m|get:2:x}}" {:m m :i 1}))
+      {1 "a"}
+      {:1 "a"}
+      {"1" "a"}))
+  (testing "the key as it is comes first"
+    (is (= "s k" (render "{{m|get:a}} {{m|get:@k}}" {:m {"a" "s" :a "k"} :k :a}))))
+  (testing "a table"
+    (is (= "1,2;3,;"
+           (render "{% for row in rows %}{{row|get:@cols.0}},{{row|get:@cols.1}};{% endfor %}"
+                   {:cols ["a" "b"] :rows [{:a 1 :b 2} {:a 3}]})
+           (render "{% for row in rows %}{{row|get:@cols.0}},{{row|get:@cols.1}};{% endfor %}"
+                   {:cols [:a :b] :rows [{"a" 1 "b" 2} {"a" 3}]})))))
 
 (deftest custom-resource-path-setting
   (is (nil? *custom-resource-path*))
