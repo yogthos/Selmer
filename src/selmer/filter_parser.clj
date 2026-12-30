@@ -137,7 +137,16 @@ result is marked as safe."
         (fn [x context-map]
           (apply filter (unwrap-safe x) (map (lookup-args context-map) args))))
       (throw (ex-info (str "No filter defined with the name '" filter-name "'")
-                      {:filter-name filter})))))
+                      {:filter-name filter-name})))))
+
+(defn- compile-filter
+  "Returns a fn that looks up the filter for a string like \"pluralize:y:ies\". It waits
+  until the filter is used, because a filter can be added after the template is parsed."
+  [s]
+  (let [filter (atom nil)]
+    (fn []
+      (or @filter
+          (reset! filter (filter-str->fn s))))))
 
 (def safe-filter ::selmer-safe-filter)
 
@@ -162,14 +171,15 @@ result is marked as safe."
 
 (defn- apply-filters [val s filter-strs filters context-map]
   (reduce
-    (fn [acc [filter-str filter]]
-      (try (filter acc context-map)
-           (catch Exception e
-             (throw (ex-info (str "On filter body '" s "' and filter '" filter-str "' this error occurred:" (.getMessage e))
-                             {:filters filters
-                              :filter-str filter-str
-                              :body s}
-                             e)))))
+    (fn [acc [filter-str lookup]]
+      (let [filter (lookup)]
+        (try (filter acc context-map)
+             (catch Exception e
+               (throw (ex-info (str "On filter body '" s "' and filter '" filter-str "' this error occurred:" (.getMessage e))
+                               {:filters filters
+                                :filter-str filter-str
+                                :body s}
+                               e))))))
     val
     (map vector filter-strs filters)))
 
@@ -218,7 +228,7 @@ result is marked as safe."
   ([s escape? f]
    (let [[val & filter-strs] (split-value s)
          accessor (parse-accessor val)
-         filters  (map filter-str->fn filter-strs)]
+         filters  (mapv compile-filter filter-strs)]
      (if (literal? val)
        (let [escape-literal? (boolean (seq (context-args filter-strs)))]
          (fn [context-map]

@@ -48,7 +48,7 @@
         for-content   (get-in content [:for :content])
         empty-content (get-in content [:empty :content])
         [ids [_ items]] (aggregate-args args)
-        ids           (map parse-accessor ids)
+        ids           (mapv parse-accessor ids)
         path          (first (split-value items))
         unfiltered    (compile-filter-body path false)
         filtered      (compile-filter-body items false)]
@@ -115,12 +115,21 @@
   [v]
   (and v (re-matches #"-?(?:[0-9]*\.)?[0-9]+|-?[0-9]+\.[0-9]+E-?[0-9]{1,3}" v)))
 
+(defn- compile-later
+  "Returns a fn that calls compile with the args when it's needed for the first time, and
+  then calls the result with the context map. If there's a mistake in the template, then
+  it's an error in each render. A lazy sequence is just empty after the first error."
+  [compile & args]
+  (let [compiled (delay (apply compile args))]
+    (fn [context-map]
+      (@compiled context-map))))
+
 (defn- compile-value
   "Compiles an arg that's compared with something, so it's not escaped. It returns
   nil for a missing value. If it's a filter that returns nil then it's an empty
   string, the same as in the output."
   [arg]
-  (compile-filter-body arg false #(if (nil? %) "" (unwrap-safe %))))
+  (compile-later compile-filter-body arg false #(if (nil? %) "" (unwrap-safe %))))
 
 (defn- text [x]
   (some-> x str))
@@ -176,7 +185,7 @@
 
 (defn if-any-all-fn [op params]
   ; op is either the function "some" or "any"
-  (let [filters (map compile-filter-body params)]
+  (let [filters (mapv #(compile-later compile-filter-body %) params)]
     (fn if-any-all-runtime-test [context-map]
       ; We want to short-circuit here, in case
       ; the first arg is true for ANY, or false for ALL.
@@ -250,9 +259,9 @@
                         ; Unnest the elifs
                         (flatten)
                         ; Compile the args into a test function
-                        (map (fn [{args :args content :content}]
-                               {:test    (if-condition-fn args)
-                                :content content})))]
+                        (mapv (fn [{args :args content :content}]
+                                {:test    (compile-later if-condition-fn args)
+                                 :content content})))]
 
     ; Returns anonymous fn that will expect runtime context-map. (Separate from compile-time).
     (fn render-if [context-map]
@@ -301,7 +310,7 @@
 
 (defn first-of-handler [args _ _ _]
   (let [; false has to be left out before it's converted to the string "false"
-        args (map #(compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x))) args)]
+        args (mapv #(compile-later compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x))) args)]
     (fn [context-map]
       (or (some #(text (not-blank (% context-map))) args)
           ""))))
@@ -317,8 +326,8 @@
   (when-not (even? (count args))
     (throw (ex-info (str "invalid arguments passed to 'with' tag: " args)
                     {:args args})))
-  (for [[id value] (partition 2 args)]
-    [(parse-accessor id) (compile-filter-body value false)]))
+  (vec (for [[id value] (partition 2 args)]
+         [(parse-accessor id) (compile-later compile-filter-body value false)])))
 
 (defn- compile-args-namespaced
   "Like compile-args but namespaces keys under selmer/ to avoid conflicts with user context."
@@ -326,8 +335,8 @@
   (when-not (even? (count args))
     (throw (ex-info (str "invalid arguments passed to tag: " args)
                     {:args args})))
-  (for [[id value] (partition 2 args)]
-    [(map #(keyword "selmer" %) (str/split id #"\.")) (compile-filter-body value false)]))
+  (vec (for [[id value] (partition 2 args)]
+         [(map #(keyword "selmer" %) (str/split id #"\.")) (compile-later compile-filter-body value false)])))
 
 (defn with-handler [args tag-content render rdr]
   (let [content (get-in (tag-content rdr :with :endwith) [:with :content])

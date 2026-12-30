@@ -27,6 +27,64 @@
          (try (render "{{blah|safe|woot" {:blah "woot"})
               (catch java.io.EOFException ex (.getMessage ex))))))
 
+(deftest errors-in-each-render-test
+  (letfn [(render-twice [s context-map]
+            (let [template (parse parse-input (StringReader. s))]
+              (vec (repeatedly 2 #(try (render-template template context-map)
+                                       (catch Exception e [:error (.getMessage e)]))))))]
+    (testing "a filter that doesn't exist"
+      (are [s] (= (repeat 2 [:error "No filter defined with the name 'nope'"])
+                  (render-twice s {:x "<b>" :y true :xs [1 2]}))
+        "{{x|nope}}"
+        "{{x|upper|nope}}"
+        "{{\"foo\"|nope}}"
+        "{% safe %}{{x|nope}}{% endsafe %}"
+        "{% if x|nope %}a{% endif %}"
+        "{% if any x|nope y %}a{% endif %}"
+        "{% if all x|nope y %}a{% endif %}"
+        "{% if x|nope = 5 %}a{% endif %}"
+        "{% if x|nope > 5 %}a{% endif %}"
+        "{% ifequal x|nope y %}a{% endifequal %}"
+        "{% ifunequal x|nope y %}a{% endifunequal %}"
+        "{% firstof x|nope y %}"
+        "{% with z=x|nope %}{{z}}{% endwith %}"
+        "{% script x async=y|nope %}"
+        "{% for z in xs|nope %}{{z}}{% endfor %}"))
+    (testing "an operator that doesn't exist"
+      (are [s] (= (repeat 2 [:error "Unrecognized operator in 'if' statement: !="])
+                  (render-twice s {:x 4}))
+        "{% if x != 5 %}a{% else %}b{% endif %}"
+        "{% if not x != 5 %}a{% else %}b{% endif %}"
+        "{% if y %}a{% elif x != 5 %}b{% else %}c{% endif %}"))
+    (testing "a filter without a value"
+      (are [s] (every? vector? (render-twice s {:x 4}))
+        "{% if | %}a{% endif %}"
+        "{% if all x | %}a{% endif %}"
+        "{% if any y | x %}a{% endif %}"
+        "{% ifequal x | %}a{% endifequal %}"
+        "{% firstof y | x %}"
+        "{% with y=| %}{{y}}{% endwith %}"
+        "{% script x async=| %}"))
+    (testing "it's not an error when it isn't used"
+      (are [expected s] (= [expected expected] (render-twice s {:x 4}))
+        "a" "{% if x %}a{% elif x != 5 %}b{% endif %}"
+        "a" "{% if x %}a{% else %}{{x|nope}}{% endif %}"
+        "a" "{% if any x y|nope %}a{% endif %}"
+        "4" "{% firstof x | y|nope %}"))
+    (testing "a filter that's added after the first render"
+      (let [template (parse parse-input (StringReader. "{{x|added-later}}"))]
+        (is (thrown-with-msg? Exception #"No filter defined with the name 'added-later'"
+                              (render-template template {:x "a"})))
+        (try
+          (add-filter! :added-later #(str % "!"))
+          (is (= "a!" (render-template template {:x "a"})))
+          (finally
+            (remove-filter! :added-later)))))
+    (testing "the data of the error"
+      (is (= {:filter-name "nope"}
+             (try (render "{{x|nope}}" {:x 1})
+                  (catch Exception e (ex-data e))))))))
+
 (deftest custom-handler-test
   (let [handler (tag-handler
                   (fn [args context-map content]
