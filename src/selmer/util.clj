@@ -150,24 +150,66 @@
      (do ~@body)
      (.toString ~buf)))
 
-(defn read-tag-content [rdr]
-  (->buf [buf]
-         (let [next-ch (peek-rdr rdr)
-               filter? (not= *tag-second* next-ch)]
-           (.append buf *tag-open*)
-           (when next-ch
-             (loop []
-               (let [ch (read-char rdr)]
-                 (cond
-                   (or (= *tag-close* ch)
-                       (= *filter-close* ch))
-                   (.append buf ch)
-                   (nil? ch)
-                   (throw (java.io.EOFException. (str "Expected closing delimiter: " buf)))
-                   :else (do (.append buf ch)
-                             (recur)))))
-             (when filter?
-               (.append buf (read-char rdr)))))))
+(defn read-tag-content
+  "Reads the rest of a tag or a short comment, after the character that opens it.
+  Returns all of it, including the delimiters."
+  [^java.io.Reader rdr]
+  (let [second-char (read-char rdr)
+        comment?    (= *short-comment-second* second-char)
+        closing     (int (cond
+                           comment?                      *short-comment-second*
+                           (= *filter-open* second-char) *filter-close*
+                           :else                         *tag-second*))
+        tag-close   (int *tag-close*)
+        buf         (StringBuilder. (str *tag-open* second-char))]
+    ;; {#} is a comment, but {%} isn't a tag
+    (loop [previous (long (if comment? closing -1))]
+      (let [ch (.read rdr)]
+        (when (neg? ch)
+          (throw (if comment?
+                   (ex-info "short-form comment tag was not closed" {})
+                   (java.io.EOFException. (str "Expected closing delimiter: " buf)))))
+        (.append buf (char ch))
+        (when-not (and (== closing previous) (== tag-close ch))
+          (recur ch))))
+    (.toString buf)))
+
+(defn get-tag-name
+  "Returns the name of the tag, or nil if it's a variable or a comment."
+  [^String tag-str]
+  (when (= *tag-second* (.charAt tag-str 1))
+    (re-find #"[^\s\"]+" (subs tag-str 2 (- (count tag-str) 2)))))
+
+(defn read-until-tag
+  "Reads up to the end of the tag with the given name. Everything in front of it
+  is just text, even if it looks like a tag. Returns the text and the source of
+  the tag, which is nil if there isn't one.
+
+  Tags that have the opening name need a closing tag of their own."
+  [rdr closing & [opening]]
+  (let [buf (StringBuilder.)]
+    (loop [open 1, start -1, previous nil]
+      (let [ch (read-char rdr)]
+        (when ch (.append buf ch))
+        (cond
+          (nil? ch)
+          [(.toString buf) nil]
+
+          (and (= *tag-open* previous) (= *tag-second* ch))
+          (recur open (- (.length buf) 2) nil)
+
+          (and (= *tag-second* previous) (= *tag-close* ch) (not (neg? start)))
+          (let [tag-name (get-tag-name (.substring buf start))
+                open     (long (cond
+                                 (= closing tag-name) (dec open)
+                                 (= opening tag-name) (inc open)
+                                 :else open))]
+            (if (zero? open)
+              [(.substring buf 0 start) (.substring buf start)]
+              (recur open -1 nil)))
+
+          :else
+          (recur open start ch))))))
 
 (defn open-tag? [ch rdr]
   (and (= *tag-open* ch)

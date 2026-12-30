@@ -6,12 +6,13 @@
   (:require
    [clojure.java.io :refer [reader] :as io]
    [selmer.filter-parser :refer [split-value]]
+   [selmer.tag-reader :refer [tag-reader]]
    [selmer.util :refer :all]
    [clojure.string :as s :refer [split trim]]
    [selmer.validator :as validator])
   (:import java.io.StringReader))
 
-(declare read-block consume-block preprocess-template wrap-in-expression-tag)
+(declare read-block preprocess-template wrap-in-expression-tag)
 
 (defn get-tag-params [tag-id block-str]
   (let [tag-id (re-pattern (str "(?s)^.+?" tag-id "\\s*"))]
@@ -131,22 +132,16 @@
       (wrap-in-with-tag template bindings)
       template)))
 
-(defn- process-embed [rdr buf embed-tag-str]
+(defn- process-embed [next-tag embed-tag-str]
   (let [{:keys [source bindings]} (parse-including-tag "embed" embed-tag-str)
         blocks
         (loop [blocks {}]
-          (let [ch (read-char rdr)
-                tag? (open-tag? ch rdr)
-                tag-str (when tag? (read-tag-content rdr))]
-            (cond
-              (and tag? (re-matches *block-pattern* tag-str))
-              (recur (read-block rdr tag-str blocks))
-
-              (and tag? (re-matches *endembed-pattern* tag-str))
-              blocks
-
-              :else
-              (recur blocks))))
+          (if-let [{:keys [tag-name tag-str]} (next-tag nil)]
+            (case tag-name
+              "block"    (recur (read-block next-tag tag-str blocks))
+              "endembed" blocks
+              (recur blocks))
+            (throw (ex-info "No closing tag found for :embed" {:args :embed}))))
 
         template
         (preprocess-template source blocks)]
@@ -154,96 +149,86 @@
       (wrap-in-with-tag template bindings)
       template)))
 
-(defn consume-block [rdr & [^StringBuilder buf blocks omit-close-tag?]]
-  (loop [blocks-to-close 1
-         has-super?      false]
-    (if (and (pos? blocks-to-close) (peek-rdr rdr))
-      (let [ch (read-char rdr)]
-        (if (open-tag? ch rdr)
-          (let [tag-str        (read-tag-content rdr)
-                includes?      (re-matches *include-pattern* tag-str)
-                block?         (re-matches *block-pattern* tag-str)
-                embed?         (re-matches *embed-pattern* tag-str)
-                block-name     (when block? (get-tag-params "block" tag-str))
-                super-tag?     (re-matches *block-super-pattern* tag-str)
-                existing-block (when block-name (get-in blocks [block-name :content]))]
-
-            (when buf
-              (cond
-                includes?
-                (.append buf (process-includes tag-str blocks))
-
-                embed?
-                (.append buf (process-embed rdr buf tag-str))
-
-                ;;check if we wish to write the closing tag for the block. If we're
-                ;;injecting block.super, then we want to omit it
-                (write-tag? buf super-tag? existing-block blocks-to-close omit-close-tag?)
-                (.append buf tag-str)))
-
-            (recur
-             (long
-              (cond
-                existing-block
-                (do
-                  (consume-block rdr)
-                  (consume-block
-                   (StringReader. existing-block) buf (dissoc blocks block-name))
-                  blocks-to-close)
-
-                block?
-                (inc blocks-to-close)
-
-                (re-matches *endblock-pattern* tag-str)
-                (dec blocks-to-close)
-
-                :else blocks-to-close))
-             (or has-super? super-tag?)))
-          (do
-            (when buf (.append buf ch))
-            (recur blocks-to-close has-super?))))
-      (boolean has-super?))))
+(defn- super-tag? [{:keys [tag-name tag-str]}]
+  (and (nil? tag-name)
+       (re-matches *block-super-pattern* tag-str)))
 
 (defn rewrite-super [block parent-content]
-  (clojure.string/replace block *block-super-pattern* parent-content))
+  (->buf [buf]
+    (let [next-tag (tag-reader (StringReader. block))]
+      (loop []
+        (when-let [tag (next-tag buf)]
+          (if (super-tag? tag)
+            (.append buf ^String parent-content)
+            (.append buf ^String (:tag-str tag)))
+          (recur))))))
 
-(defn read-block [rdr block-tag blocks]
-  (let [block-name     (get-tag-params "block" block-tag)
-        existing-block (get blocks block-name)]
-    (cond
-      ;;we have a child block with a {{block.super}} tag, we'll need to
-      ;;grab the contents of the parent and inject them in the child
-      (:super existing-block)
-      (let [child-content  (:content existing-block)
-            parent-content (StringBuilder.)
-            has-super?     (consume-block rdr parent-content blocks true)]
-        (assoc blocks block-name
-               {:super   has-super?
-                :content (rewrite-super child-content (.toString parent-content))}))
+(declare consume-block)
 
-      ;;we've got a child block without a super tag, the parent will be replaced
-      existing-block
-      (do (consume-block rdr) blocks)
+(defn- replace-block
+  "Reads a block that's replaced by the one from a child template. Returns the
+  content of the child, with the content of this block injected in the place of
+  {{block.super}}."
+  [next-tag {:keys [content]} blocks]
+  (if (re-find *block-super-pattern* content)
+    (rewrite-super content (->buf [buf] (consume-block next-tag buf blocks true)))
+    (do (consume-block next-tag)
+        content)))
 
-      ;;this is the first occurance of the block and we simply add it to the
-      ;;map of blocks we've already seen
-      :else
-      (let [buf        (doto (StringBuilder.) (.append block-tag))
-            has-super? (consume-block rdr buf blocks)]
-        (assoc blocks block-name
-               {:super   has-super?
-                :content (.toString buf)})))))
+(defn consume-block [next-tag & [^StringBuilder buf blocks omit-close-tag?]]
+  (loop [blocks-to-close 1]
+    (when-let [{:keys [tag-name tag-str] :as tag} (when (pos? blocks-to-close) (next-tag buf))]
+      (let [block?         (= "block" tag-name)
+            endblock?      (= "endblock" tag-name)
+            block-name     (when block? (get-tag-params "block" tag-str))
+            existing-block (when block-name (get blocks block-name))]
 
-(defn process-block [rdr buf block-tag blocks]
+        (when buf
+          (cond
+            (= "include" tag-name)
+            (.append buf (process-includes tag-str blocks))
+
+            (= "embed" tag-name)
+            (.append buf (process-embed next-tag tag-str))
+
+            existing-block
+            (consume-block
+             (tag-reader (StringReader. (replace-block next-tag existing-block blocks)))
+             buf
+             (dissoc blocks block-name))
+
+            ;;check if we wish to write the closing tag for the block. If we're
+            ;;injecting block.super, then we want to omit it
+            (write-tag? buf (super-tag? tag) existing-block blocks-to-close (and omit-close-tag? endblock?))
+            (.append buf ^String tag-str)))
+
+        (recur
+         (long
+          (cond
+            existing-block blocks-to-close
+            block?         (inc blocks-to-close)
+            endblock?      (dec blocks-to-close)
+            :else          blocks-to-close)))))))
+
+(defn read-block [next-tag block-tag blocks]
   (let [block-name (get-tag-params "block" block-tag)]
-    (if-let [child-content (get-in blocks [block-name :content])]
-      (.append ^StringBuilder buf
-               (rewrite-super
-                child-content
-                (->buf [buf] (consume-block rdr buf blocks true))))
-      (do
-        (.append ^StringBuilder buf block-tag)
-        (consume-block rdr buf blocks)))))
+    (assoc blocks block-name
+           {:content
+            (if-let [existing-block (get blocks block-name)]
+              (replace-block next-tag existing-block blocks)
+
+              ;;this is the first occurance of the block and we simply add it to the
+              ;;map of blocks we've already seen
+              (->buf [buf]
+                (.append buf ^String block-tag)
+                (consume-block next-tag buf blocks)))})))
+
+(defn process-block [next-tag ^StringBuilder buf block-tag blocks]
+  (if-let [existing-block (get blocks (get-tag-params "block" block-tag))]
+    (.append buf ^String (replace-block next-tag existing-block blocks))
+    (do
+      (.append buf ^String block-tag)
+      (consume-block next-tag buf blocks))))
 
 (defn wrap-in-expression-tag [string]
   (str *tag-open* *tag-second* string *tag-second* *tag-close*))
@@ -319,52 +304,41 @@
         buf (StringBuilder.)
         [parent blocks]
         (with-open [rdr (reader path)]
-          (loop [blocks (or blocks {})
-                 ch     (read-char rdr)
-                 parent nil]
-            (cond
-              (nil? ch) [parent blocks]
-
-              (open-tag? ch rdr)
-              (let [tag-str (read-tag-content rdr)]
-                (cond
-                  (re-matches *include-pattern* tag-str)
+          (let [next-tag (tag-reader rdr)]
+            (loop [blocks (or blocks {})
+                   parent nil]
+              ;;if the template extends another it's not the root, and the only
+              ;;content that's used is in the blocks
+              (if-let [{:keys [tag-name tag-str]} (next-tag (when-not parent buf))]
+                (case tag-name
+                  "include"
                   (do (.append buf (process-includes tag-str blocks))
-                      (recur blocks (read-char rdr) parent))
+                      (recur blocks parent))
 
-                  (re-matches *embed-pattern* tag-str)
-                  (do (.append buf (process-embed rdr buf tag-str))
-                      (recur blocks (read-char rdr) parent))
+                  "embed"
+                  (do (.append buf (process-embed next-tag tag-str))
+                      (recur blocks parent))
 
-                  ;;if the template extends another it's not the root
-                  ;;this template is allowed to only contain blocks
-                  (re-matches *extends-pattern* tag-str)
-                  (recur blocks (read-char rdr) (get-parent tag-str))
+                  "extends"
+                  (recur blocks (get-parent tag-str))
 
                   ;;if we have a parent then we simply want to add the
                   ;;block to the block map if it hasn't been added already
-                  (and parent (re-matches *block-pattern* tag-str))
-                  (recur (read-block rdr tag-str blocks) (read-char rdr) parent)
-
                   ;;if the template has blocks, but no parent it's the root
                   ;;we either replace the block with an existing one from a child
                   ;;template or read the block from this template
-                  (re-matches *block-pattern* tag-str)
-                  (do
-                    (process-block rdr buf tag-str blocks)
-                    (recur blocks (read-char rdr) parent))
+                  "block"
+                  (if parent
+                    (recur (read-block next-tag tag-str blocks) parent)
+                    (do (process-block next-tag buf tag-str blocks)
+                        (recur blocks parent)))
 
                   ;;if we are in the root template we'll accumulate the content
                   ;;into a buffer, this will be the resulting template string
-                  (nil? parent)
                   (do
-                    (.append buf tag-str)
-                    (recur blocks (read-char rdr) parent))))
-
-              :else
-              (do
-                (when (nil? parent) (.append buf ch))
-                (recur blocks (read-char rdr) parent)))))]
+                    (when-not parent (.append buf ^String tag-str))
+                    (recur blocks parent)))
+                [parent blocks]))))]
     (if parent
       (recur parent blocks)
       (.toString buf))))
