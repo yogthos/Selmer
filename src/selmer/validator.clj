@@ -20,7 +20,7 @@
 (defn format-tag [{:keys [tag-name tag-value tag-type args]}]
   (condp = tag-type
     :expr (str *tag-open* *tag-second* " " (if tag-name (str (name tag-name) " ")) (if args (str (str/join " " args) " ")) *tag-second* *tag-close*)
-    :filter (str *tag-open* *filter-open* (name tag-value) *filter-close* *tag-close*)
+    :filter (str *tag-open* *filter-open* (some-> tag-value name) *filter-close* *tag-close*)
     (str tag-name " " tag-value " " tag-type " " args)))
 
 (defn validation-error
@@ -86,7 +86,10 @@
 
         :else tags))
     :filter
-    (do (validate-filters template line tag) tags)))
+    (do (when (empty? tag-value)
+          (validation-error "No variable supplied for the tag" tag line template))
+        (validate-filters template line tag)
+        tags)))
 
 (defn- count-lines [^String s]
   (loop [lines 0

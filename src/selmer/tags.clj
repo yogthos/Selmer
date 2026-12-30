@@ -43,7 +43,14 @@
                 (name items) value)))
     item filters))
 
+(defn- invalid-args [tag-name args]
+  (ex-info (str "invalid arguments passed to '" tag-name "' tag: " (vec args))
+           {:args args}))
+
 (defn for-handler [args tag-content render rdr]
+  ;; there has to be something after the "in"
+  (when-not (some #{"in"} (butlast args))
+    (throw (invalid-args "for" args)))
   (let [content       (tag-content rdr :for :empty :endfor)
         for-content   (get-in content [:for :content])
         empty-content (get-in content [:empty :content])
@@ -145,38 +152,55 @@
   (or (apply = values)
       (apply = (map text values))))
 
+(defn- number-text
+  "Same as text, except that 1/2 is 0.5, since a ratio can't be parsed."
+  [x]
+  (text (if (ratio? x) (double x) x)))
+
+(defn- exact-number
+  "Returns the number for a value or its text without rounding it, or nil if it doesn't
+  look like a number."
+  [x]
+  (if (decimal? x)
+    x
+    (let [s (number-text x)]
+      ;; it takes a long time to parse a string with thousands of digits
+      (when (and (< (count s) 200) (num? s))
+        (BigDecimal. ^String s)))))
+
 (defn- equal-numbers?
   "Checks if values are the same number, even if it's 2 and 2.0."
   [x y]
-  (let [x (text x)
-        y (text y)]
-    ;; it takes a long time to parse a string with thousands of digits
-    (and (< (+ (count x) (count y)) 200)
-         (num? x)
-         (num? y)
-         (== (BigDecimal. ^String x) (BigDecimal. ^String y)))))
+  (let [x (exact-number x)
+        y (exact-number y)]
+    (and x y (== x y))))
 
 (defn- parse-double-value [v]
   (java.lang.Double/parseDouble v))
+
+(defn- parse-number-value [v]
+  (or (exact-number v) (parse-double-value v)))
 
 (defn parse-numeric-params [p1 op p2]
   (let [comparator (match-comparator op)]
     (cond
       (and (not (num? p1)) (not (num? p2)))
-      [#(comparator (parse-double-value %1) (parse-double-value %2)) p1 p2]
+      [#(comparator (parse-number-value %1) (parse-number-value %2)) p1 p2]
 
       (num? p1)
-      [#(comparator (parse-double-value p1) (parse-double-value %)) nil p2]
+      (let [n (parse-number-value p1)]
+        [#(comparator n (parse-number-value %)) nil p2])
 
       (num? p2)
-      [#(comparator (parse-double-value %) (parse-double-value p2)) p1 nil])))
+      (let [n (parse-number-value p2)]
+        [#(comparator (parse-number-value %) n) p1 nil]))))
 
 (defn numeric-expression-evaluation [[comparator context-key1 context-key2]]
   ; Parse the filter bodies first and close over them.
   ; This makes them cached.
   (let [args (mapv compile-value (remove nil? [context-key1 context-key2]))]
     (fn [context-map]
-      (let [values (map #(text (not-blank (% context-map))) args)]
+      (let [values (map #(number-text (not-blank (% context-map))) args)]
         ; a missing value isn't bigger or smaller than anything
         (when (every? some? values)
           (apply comparator values))))))
@@ -227,7 +251,10 @@
                   ; it has to be a numeric expression like 1 > 2
                   (= 3 (count params))
                   (let [[p1 p2 p3] params]
-                    (numeric-expression-evaluation (parse-numeric-params p1 p2 p3))))]
+                    (numeric-expression-evaluation (parse-numeric-params p1 p2 p3)))
+
+                  :else
+                  (throw (invalid-args "if" (if negate (cons "not" params) params))))]
     (if negate
       (fn if-cond-fn-negated [context-map] (not (if-result (eval-fn context-map))))
       (fn if-cond-fn [context-map] (if-result (eval-fn context-map))))))
@@ -292,7 +319,7 @@
                                (if (= \\ (first val))
                                  (if (str/includes? val ".")
                                    (parse-double-value (subs val 1))
-                                   (Integer/parseInt (subs val 1)))
+                                   (Long/parseLong (subs val 1)))
                                  (reduce get-accessor context-map (parse-accessor val)))) args))]
       ;; a single argument is returned by reduce as is, so it may not be a number
       (if (number? sum) sum (escape-html sum)))))
@@ -322,8 +349,7 @@
 
 (defn compile-args [args]
   (when-not (even? (count args))
-    (throw (ex-info (str "invalid arguments passed to 'with' tag: " args)
-                    {:args args})))
+    (throw (invalid-args "with" args)))
   (vec (for [[id value] (partition 2 args)]
          [(parse-accessor id) (compile-later compile-filter-body value false)])))
 
@@ -353,14 +379,8 @@
   and context map. Returns string - new URI built with value of
   `selmer/context` context parameter in mind. `uri` can be a string literal or
   name of context parameter (filters also supported)."
-  [^String uri {context :selmer/context :as context-map}]
-  (let [literal? (and (.startsWith uri "\"") (.endsWith uri "\""))
-        uri
-                 (if literal?
-                   (.replace uri "\"" "")                   ; case of {% style "/css/foo.css" %}
-                   (-> uri                                  ; case of {% style context-param|some-filter:arg1:arg2 %}
-                       (compile-filter-body)
-                       (apply [context-map])))
+  [uri {context :selmer/context :as context-map}]
+  (let [uri     ((compile-filter-body uri) context-map)
         uri-str (str (escape-html context) uri)]
     (if-let [[_ initial-slashes the-rest] (re-matches #"^(/+)(.*)" uri-str)]
       (let [^String rest-part (or the-rest "")]

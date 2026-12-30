@@ -56,6 +56,15 @@
         "{% if x != 5 %}a{% else %}b{% endif %}"
         "{% if not x != 5 %}a{% else %}b{% endif %}"
         "{% if y %}a{% elif x != 5 %}b{% else %}c{% endif %}"))
+    (testing "args that aren't a condition"
+      (are [args s] (= (repeat 2 [:error (str "invalid arguments passed to 'if' tag: " args)])
+                       (render-twice s {:x 1 :y 2}))
+        []                              "{% if %}a{% endif %}"
+        ["not"]                         "{% if not %}a{% endif %}"
+        ["x" "y"]                       "{% if x y %}a{% endif %}"
+        ["not" "x" "y"]                 "{% if not x y %}a{% endif %}"
+        ["x" "=" "1" "and" "y" "=" "2"] "{% if x = 1 and y = 2 %}a{% endif %}"
+        ["x" "or" "y" "or" "z"]         "{% if z %}a{% elif x or y or z %}b{% endif %}"))
     (testing "a filter without a value"
       (are [s] (every? vector? (render-twice s {:x 4}))
         "{% if | %}a{% endif %}"
@@ -84,6 +93,26 @@
       (is (= {:filter-name "nope"}
              (try (render "{{x|nope}}" {:x 1})
                   (catch Exception e (ex-data e))))))))
+
+(deftest for-tag-without-items
+  (are [args s] (= (str "invalid arguments passed to 'for' tag: " args)
+                   (try (render s {:xs [1]})
+                        (catch Exception e (.getMessage e))))
+    []              "{% for %}a{% endfor %}"
+    ["x"]           "{% for x %}a{% endfor %}"
+    ["x" "in"]      "{% for x in %}a{% endfor %}"
+    ["x" "xs"]      "{% for x xs %}a{% endfor %}"
+    ["x" "of" "xs"] "{% for x of xs %}a{% endfor %}"))
+
+(deftest variable-tag-without-a-variable
+  (are [s] (thrown-with-msg? Exception #"No variable supplied for the tag \{\{\}\}" (render s {}))
+    "{{}}"
+    "{{ }}"
+    "<b style={{}}>"
+    "{% if x %}{{\n}}{% endif %}")
+  (testing "in a file"
+    (is (thrown-with-msg? Exception #"No variable supplied for the tag \{\{\}\} on line 2 for template"
+                          (render-files {"main.txt" "a\n{{}}"} {})))))
 
 (deftest custom-handler-test
   (let [handler (tag-handler
@@ -384,6 +413,29 @@
   (is (= "<{}>"
          (render-files {"main.txt" "{% include \"inc.txt\" with x=\"{}\" %}"
                         "inc.txt"  "<{{x}}>"}
+                       {}))))
+
+(deftest include-with-special-characters-in-a-value
+  (are [expected value]
+       (= [expected expected]
+          (for [tag ["{% include \"inc.txt\" with x=VALUE y=\"z\" %}"
+                     "{% embed \"inc.txt\" with x=VALUE y=\"z\" %}{% endembed %}"]]
+            (render-files {"main.txt" (string/replace tag "VALUE" value)
+                           "inc.txt"  "<{{x|safe}}>{{y}}"}
+                          {:n 5})))
+    "<50%>z"        "\"50%\""
+    "<50% off>z"    "\"50% off\""
+    "<%>z"          "\"%\""
+    "<5%>z"         "n|add:\"%\""
+    "<\\d+>z"       "\"\\d+\""
+    "<C:\\a\\b%>z"  "\"C:\\a\\b%\"")
+  (testing "backslashes in the path"
+    (is (= "12" (render "{% include \"templates\\my-include-child.html\" %}" {:foo 1 :bar 2})))))
+
+(deftest block-names-with-a-percent-sign
+  (is (= "<a><child>"
+         (render-files {"base.txt" "<{% block %1 %}a{% endblock %}><{% block %2 %}b{% endblock %}>"
+                        "main.txt" "{% extends \"base.txt\" %}{% block %2 %}child{% endblock %}"}
                        {}))))
 
 (deftest include-that-ends-with-an-opening-brace
@@ -855,6 +907,21 @@
    (= "<link href=\"css/screen.css\" rel=\"stylesheet\" type=\"text/css\" />"
       (render "{% style path %}" {:path "css/screen.css"}))))
 
+(deftest script-style-quoted-uri
+  (are [uri s] (= [(str "<script src=\"" uri "\" type=\"application/javascript\"></script>")
+                   (str "<link href=\"" uri "\" rel=\"stylesheet\" type=\"text/css\" />")]
+                  [(render (str "{% script " s " %}") {:v "?x&y"})
+                   (render (str "{% style " s " %}") {:v "?x&y"})])
+    "/A"         "\"/a\"|upper"
+    "/a"         "\"/a\"|default:\"/b\""
+    "/a-1"       "\"/a\"|add:\"-1\""
+    "/A-1"       "\"/a\"|upper|add:\"-1\""
+    "/a?x&amp;y" "\"/a\"|add:@v"
+    "/a?x&y"     "\"/a?x&y\""
+    "/a|b"       "\"/a|b\""
+    "/a b"       "\"/a b\""
+    ""           "\"\""))
+
 (deftest script-async
   (is
     (= "<script async src=\"/js/site.js\" type=\"application/javascript\"></script>"
@@ -891,7 +958,6 @@
     (= "<script src=\"/js/site.js\" type=\"application/javascript\"></script>"
        (render "{% script \"/js/site.js\" %}" {}))))
 
-;; Tests for namespaced keys (issue #325)
 (deftest script-args
   (testing "delimiters in doublequotes"
     (is (= "<script src=\"/a.js\" type=\"text/javascript; charset=utf-8\"></script>"
@@ -902,6 +968,7 @@
     (is (thrown-with-msg? Exception #"invalid arguments passed to tag: \[\"async\"\]"
                           (render "{% script \"/a.js\" async %}" {})))))
 
+;; Tests for namespaced keys (issue #325)
 (deftest script-namespaced-async
   (is
     (= "<script async src=\"/js/site.js\" type=\"application/javascript\"></script>"
@@ -1053,7 +1120,10 @@
        (render "{% sum \\1 \\2 %}" {})))
   (is
     (= "6"
-       (render "{% sum foo bar.baz %}" {"foo" 3 "bar" {"baz" 3}})) "keys can be strings"))
+       (render "{% sum foo bar.baz %}" {"foo" 3 "bar" {"baz" 3}})) "keys can be strings")
+  (is
+    (= "3000000001"
+       (render "{% sum foo \\3000000000 %}" {:foo 1})) "the number doesn't have to fit into an int"))
 
 
 (deftest tag-info-test
@@ -1349,6 +1419,47 @@
       "no"  "9007199254740993" 9007199254740992)
     (is (= "no" (render "{% if x = 9007199254740993 %}yes{% else %}no{% endif %}" {:x 9007199254740992})))
     (is (= "yes" (render "{% if x > 1.0E-5 %}yes{% else %}no{% endif %}" {:x 1}))))
+  (testing "decimals and ratios"
+    (are [expected x y] (= expected (render "{% if x = y %}yes{% else %}no{% endif %}" {:x x :y y}))
+      "yes" 1E+2M 100
+      "yes" 1E+2M "100"
+      "yes" 0.0000001M "0.0000001"
+      "no"  1E+2M 101
+      "no"  "1E+2" 100
+      "yes" 1/2 0.5
+      "yes" 1/2 "0.50"
+      "yes" 1/3 1/3
+      "yes" 1/2 "1/2"
+      "no"  1/2 1)
+    (is (= "yes" (render "{% if x = 0.5 %}yes{% else %}no{% endif %}" {:x 1/2}))))
+  (testing "bigger and smaller numbers"
+    (are [expected x op y]
+         (= expected
+            (render (str "{% if x " op " y %}yes{% else %}no{% endif %}") {:x x :y y}))
+      "yes" 9007199254740993 ">" 9007199254740992
+      "yes" "9007199254740992" "<" "9007199254740993"
+      "no"  9007199254740992 ">=" 9007199254740993
+      "no"  9007199254740993 "<=" 9007199254740992
+      "yes" 9007199254740993 ">=" 9007199254740993
+      "yes" 9007199254740993 "<=" 9007199254740993
+      "yes" 1/2 ">" 1/3
+      "no"  1/2 "<" 0.5
+      "yes" 1/2 "<=" 0.5
+      "yes" 1E+2M ">" 99.5
+      "yes" 1 "<" Double/POSITIVE_INFINITY
+      "yes" Double/NEGATIVE_INFINITY "<" "-5"
+      "no"  1 "<" Double/NaN
+      "yes" " 6 " ">" 5
+      "yes" "+6" ">" 5
+      "yes" "1e3" ">" 999)
+    (are [expected s] (= expected (render (str "{% if " s " %}yes{% else %}no{% endif %}")
+                                          {:x 9007199254740993 :half 1/2}))
+      "yes" "x > 9007199254740992"
+      "yes" "9007199254740992 < x"
+      "no"  "x <= 9007199254740992"
+      "yes" "half > 0.3"
+      "yes" "0.3 < half")
+    (is (thrown? NumberFormatException (render "{% if x > 5 %}yes{% endif %}" {:x "foo"}))))
   (testing "long strings of digits don't take a long time"
     (let [digits (apply str (repeat 1000000 "7"))]
       (are [expected x y]
@@ -1587,6 +1698,20 @@
               "594a7eb539453e1ed7")
          (render "{{f|hash:\"sha512\"}}" {:f "foo"}))))
 
+(deftest filter-hash-leading-zero
+  (are [expected algorithm s] (= expected (render "{{s|hash:@algorithm}}" {:s s :algorithm algorithm}))
+    "02e74f10e0327ad868d138f2b4fdd6f0" "md5" "27"
+    "0ade7c2cf97f75d009975f4d720d1fa6c19f4897" "sha" "9"
+    "0b918943df0962bc7a1824c0555a389347b4febdc7cf9d1254406d80ce44e3f9" "sha256" "39"
+    (str "09ee1a81249288b3f4db15eb47a53147d9700e93e0e26ac7"
+         "3c28e7d4ee2dbe3f996b401ac3dd238b6f06b8e0cae2fc9e") "sha384" "14"
+    (str "06df05371981a237d0ed11472fae7c94c9ac0eff1d05413516710d17b10a4fb6"
+         "f4517bda4a695f02d0a73dd4db543b4653df28f5d09dab86f92ffb9b86d01e25") "sha512" "5"))
+
+(deftest filter-hash-non-ascii
+  (is (= "66ddcd97cfdeabb2f6fb8a999b4bc76f" (render "{{s|hash:md5}}" {:s "\u00e9"}))
+      "it's the hash of the text in UTF-8"))
+
 (deftest filter-hash-invalid-hash
   (is (thrown? Exception (render "{{f|hash:\"foo\"}}" {:f "foo"}))))
 
@@ -1772,7 +1897,57 @@
     (is (= "quux" (render "{{name|default:@foo.bar}}" {"foo" {"bar" "quux"}})))
     (is (= "quux" (render "{{name|default:@foo.bar}}" {:foo {"bar" "quux"}}))))
   (testing "nil isn't the same as a missing value"
-    (is (= "" (render "{{name|default:@foo}}" {:foo nil})))))
+    (is (= "" (render "{{name|default:@foo}}" {:foo nil})))
+    (are [context-map] (= "" (render "{{name|default:@foo.bar}}" context-map))
+      {:foo {:bar nil}}
+      {:foo {"bar" nil}}
+      {"foo" {:bar nil}}
+      {"foo" {"bar" nil}}
+      {"foo" (sorted-map "bar" nil)})
+    (are [context-map] (= "@foo.bar" (render "{{name|default:@foo.bar}}" context-map))
+      {:foo nil}
+      {"foo" nil}
+      {"foo" {"baz" nil}}
+      {"foo" (sorted-map "baz" nil)})))
+
+(deftest sorted-map-lookup
+  (testing "the keys are compared, so a keyword can't be looked up in a map with strings"
+    (are [expected s context-map] (= expected (render s context-map))
+      "1"    "{{m.a}}"               {:m (sorted-map "a" 1)}
+      "1"    "{{m.a/b}}"             {:m (sorted-map "a/b" 1)}
+      "2"    "{{m.a.b}}"             {:m (sorted-map "a" (sorted-map "b" 2))}
+      "1"    "{{m.0}}"               {:m (sorted-map 0 1)}
+      "1"    "{{m.a}}"               {:m (sorted-map-by #(compare (name %1) (name %2)) "a" 1)}
+      "1"    "{{m.a}}"               {:m (java.util.TreeMap. {"a" 1})}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map :a 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map "a" 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-map 0 1)}
+      "b"    "{{m.0|default:b}}"     {:m (sorted-map :a 1)}
+      "b"    "{{m.b|default:b}}"     {:m (sorted-set "b")}
+      "b"    "{{b|default:b}}"       (sorted-map :a 1)
+      "1"    "{{b|default:@m.a}}"    {:m (sorted-map "a" 1)}
+      "@m.b" "{{b|default:@m.b}}"    {:m (sorted-map :a 1)}
+      "@b"   "{{b|default:@b}}"      (sorted-map :a 1)
+      "3"    "{% sum m.a m.b %}"     {:m (sorted-map "a" 1 "b" 2)}
+      "no"   "{% if m.b %}yes{% else %}no{% endif %}" {:m (sorted-map :a 1)}))
+  (testing "other errors aren't hidden"
+    (is (thrown? ClassCastException
+                 (render "{{m.a}}" {:m (reify clojure.lang.ILookup
+                                         (valAt [_ k] (throw (ClassCastException. (str k))))
+                                         (valAt [_ k _] (throw (ClassCastException. (str k)))))})))))
+
+(deftest filter-numbers-from-the-context-map
+  (are [expected s] (= expected
+                       (render s {:n 2 :xs [1 2] :name "Sean" :width 6 :digits 123})
+                       (render s {:n "2" :xs [1 2] :name "Sean" :width "6" :digits "123"}))
+    "true"   "{{xs|length-is:@n}}"
+    "true"   "{{xs|count-is:@n}}"
+    "false"  "{{name|length-is:@n}}"
+    "false"  "{{name|count-is:@n}}"
+    "2"      "{{digits|get-digit:@n}}"
+    " Sean " "{{name|center:@width}}"
+    "(2 3 4 5)" "{{width|range:@n}}"
+    "yes"    "{% if xs|length-is:@n %}yes{% endif %}"))
 
 (deftest filter-get-tests
   (is (= "bar"

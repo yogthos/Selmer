@@ -89,6 +89,12 @@ map. The rest of the arguments are optional and are always strings."
         (catch NumberFormatException _
           (Double/parseDouble value))))))
 
+(defn- ->long
+  "Converts an argument of a filter. It's a string when it's written in the template, but
+  one from the context map can be a number already."
+  [x]
+  (if (number? x) x (Long/parseLong (s/trim (str x)))))
+
 ;;; Used in filters when we are expecting a collection but instead got nil or a number
 ;;; or something else just as useless.
 ;;; Some clojure functions silently do the wrong thing when given invalid arguments. This
@@ -218,7 +224,7 @@ map. The rest of the arguments are optional and are always strings."
             :center
             (fn [s w]
               (let [s (str s)
-                    w (Long/valueOf (s/trim w))
+                    w (->long w)
                     c (count s)
                     l (Math/ceil (/ (- w c) 2))
                     r (Math/floor (/ (- w c) 2))]
@@ -314,8 +320,7 @@ map. The rest of the arguments are optional and are always strings."
             :get-digit
             (fn [n i]
               (let [nv (vec (str n))
-                    i  (Long/valueOf ^String i)
-                    i  (- (count nv) i)]
+                    i  (- (count nv) (->long i))]
                 (if (or (< i 0) (>= i (count nv)))
                   n
                   (let [d (nv i)]
@@ -372,15 +377,13 @@ map. The rest of the arguments are optional and are always strings."
             (fn [coll n]
               (when-not (nil? coll)
                 (throw-when-expecting-seqable coll))
-              (let [n (Long/valueOf ^String n)]
-                [:safe (= n (count coll))]))
+              [:safe (== (->long n) (count coll))])
 
             :count-is
             (fn [coll n]
               (when-not (nil? coll)
                 (throw-when-expecting-seqable coll))
-              (let [n (Long/valueOf ^String n)]
-                [:safe (= n (count coll))]))
+              [:safe (== (->long n) (count coll))])
 
             ;;; Single newlines become <br />, double newlines mean new paragraph
             :linebreaks
@@ -417,11 +420,10 @@ map. The rest of the arguments are optional and are always strings."
 
             :range
             (fn [end & [start step]]
-              (let [->long (fn [s] (if (number? s) s (Long/parseLong s)))]
-                (cond
-                  step  (range (->long start) (->long end) (->long step))
-                  start (range (->long start) (->long end))
-                  :else (range (->long end)))))
+              (cond
+                step  (range (->long start) (->long end) (->long step))
+                start (range (->long start) (->long end))
+                :else (range (->long end))))
 
             ;;; Turns the to-remove string into a set of chars
             ;;; That are removed from the context string

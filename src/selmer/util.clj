@@ -470,14 +470,15 @@ so it can access vectors as well as maps."
 (defn hex [algo ^String s]
   (let [algo (case algo
                "md5" "MD5"
-               "sha" "SHA"
+               "sha" "SHA-1"
                "sha256" "SHA-256"
                "sha384" "SHA-384"
                "sha512" "SHA-512"
                (throw (IllegalArgumentException. (str "'" algo "' is not a valid hash algorithm."))))
         algo (MessageDigest/getInstance algo)
-        bs (.digest algo (.getBytes s))]
-    (format "%032x" (BigInteger. 1 bs))))
+        bs (.digest algo (.getBytes s "UTF-8"))]
+    ;; two digits for each byte, BigInteger leaves out the leading zeros
+    (format (str "%0" (* 2 (count bs)) "x") (BigInteger. 1 bs))))
 
 ;; Deprecation warning infrastructure
 (def ^:dynamic *warn-on-deprecated-keys* true)
