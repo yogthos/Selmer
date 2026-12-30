@@ -63,6 +63,17 @@ to the filters. Only strips enclosing doublequotes for now."
          (strip-doublequotes s))
        args))
 
+(defn get-accessor
+  "Returns the value of `k` from map `m`, either as a keyword or string lookup."
+  [m k]
+  (let [v (get m k)]
+    (if (nil? v)
+      (when (keyword? k)
+        (if-let [n (namespace k)]
+          (get m (str n "/" (name k)))
+          (get m (name k))))
+      v)))
+
 (defn lookup-args
   "Given a context map, return a function that accepts a filter
   argument and if it begins with @, return the value from the
@@ -70,8 +81,12 @@ to the filters. Only strips enclosing doublequotes for now."
   [context-map]
   (fn [^String arg]
     (if (and (> (count arg) 1) (.startsWith arg "@"))
-      (let [accessor (parse-accessor (subs arg 1))]
-        (get-in context-map accessor arg))
+      (let [accessor (parse-accessor (subs arg 1))
+            value    (reduce get-accessor context-map accessor)]
+        ;; nil can be the value too, it's only a literal if there's nothing there
+        (if (nil? value)
+          (get-in context-map accessor arg)
+          value))
       arg)))
 
 (defn- escape-filter-input
@@ -119,6 +134,15 @@ result is marked as safe."
     (subs val 1 (dec (count val)))
     val))
 
+(defn arg-values
+  "Returns the parts of a tag argument that can be looked up in the context map.
+  It's what's inside of the variables like {{ foo|upper }}, or the argument itself
+  when it doesn't have any."
+  [arg]
+  (or (when-not (literal? arg)
+        (seq (keep :tag-value (u/variable-tags arg))))
+      [arg]))
+
 (defn- apply-filters [val s filter-strs filters context-map]
   (reduce
     (fn [acc [filter-str filter]]
@@ -131,17 +155,6 @@ result is marked as safe."
                              e)))))
     val
     (map vector filter-strs filters)))
-
-(defn get-accessor
-  "Returns the value of `k` from map `m`, either as a keyword or string lookup."
-  [m k]
-  (let [v (get m k)]
-    (if (nil? v)
-      (when (keyword? k)
-        (if-let [n (namespace k)]
-          (get m (str n "/" (name k)))
-          (get m (name k))))
-      v)))
 
 (defn split-value [s]
   (->> s

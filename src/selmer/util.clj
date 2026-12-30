@@ -111,6 +111,21 @@
 ;; when true, lines that only have tags without any output on them are dropped
 (def ^:dynamic *trim-tag-lines* false)
 
+;; The tags that come with Selmer, any other tag is a custom one.
+(def built-in-tags
+  #{:if :elif :else :endif
+    :ifequal :endifequal
+    :ifunequal :endifunequal
+    :for :empty :endfor
+    :block :endblock
+    :with :endwith
+    :safe :endsafe
+    :comment :endcomment
+    :verbatim :endverbatim
+    :embed :endembed
+    :extends :include
+    :sum :cycle :now :firstof :script :style :debug})
+
 (defn check-tag-args [args]
   (if (even? (count (filter #{\"} args)))
     args (throw (ex-info (str "malformed tag arguments in " args) {:args args}))))
@@ -146,13 +161,34 @@
           [left? (str (subs tag-str 0 2) text (subs tag-str end)) right?]
           (assoc split 1 tag-str))))))
 
+(defn- variable-pattern
+  "Matches a variable along with the delimiters, e.g. {{ foo|upper }}."
+  []
+  (pattern "\\" *tag-open* "\\" *filter-open* "[\\s\\S]*?\\" *filter-close* "\\" *tag-close*))
+
+(defn- has-variable? [s]
+  (string/includes? s (str *tag-open* *filter-open*)))
+
+(defn- content-pattern
+  "The args of a tag are separated by whitespace that's outside of doublequotes.
+  Custom tags can take variables like {{ foo }}, so these aren't split either."
+  [tag-type text]
+  (cond
+    (= :filter tag-type)
+    #"(?:[^\"]|\"[^\"]*\")+"
+
+    (and (has-variable? text)
+         (not (built-in-tags (keyword (re-find #"[^\s\"]+" text)))))
+    (pattern "(?:" (variable-pattern) "|[^\\s\"]|\"[^\"]*\")+")
+
+    :else
+    #"(?:[^\s\"]|\"[^\"]*\")+"))
+
 (defn- tag-info [tag-type text]
   (let [[_ text] (trim-dashes text)
         content  (->> text
                       (check-tag-args)
-                      (re-seq (if (= :filter tag-type)
-                                #"(?:[^\"]|\"[^\"]*\")+"
-                                #"(?:[^\s\"]|\"[^\"]*\")+"))
+                      (re-seq (content-pattern tag-type text))
                       (remove empty?)
                       (map (fn [^String s] (.trim s))))
         tag-info (merge {:tag-type tag-type}
@@ -182,6 +218,12 @@
   [^String tag-str]
   (tag-info (if (= *filter-open* (.charAt tag-str 1)) :filter :expr)
             (subs tag-str 2 (- (count tag-str) 2))))
+
+(defn variable-tags
+  "Returns the tags for all the variables like {{ foo|upper }} in a string."
+  [s]
+  (when (has-variable? s)
+    (map parse-tag-info (re-seq (variable-pattern) s))))
 
 (defn peek-rdr [^java.io.Reader rdr]
   (.mark rdr 1)

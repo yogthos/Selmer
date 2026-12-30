@@ -53,6 +53,57 @@
   (remove-tag! :temp)
   (is (thrown? Exception (render "{% temp arg1 arg2 %}" {}))))
 
+(deftest custom-tag-args
+  (let [args (fn [template & [opts]]
+               (let [args    (atom nil)
+                     handler (tag-handler (fn [tag-args _] (reset! args tag-args) "") :args)]
+                 (render template {} (merge {:custom-tags {:args handler}} opts))
+                 @args))]
+    (testing "variables are passed as they are"
+      (are [expected template] (= expected (args template))
+        nil                          "{% args %}"
+        ["x" "\"a b\"" "@y"]         "{% args x \"a b\" @y %}"
+        ["{{x}}" "y"]                "{% args {{x}} y %}"
+        ["{{ x }}" "y"]              "{% args {{ x }} y %}"
+        ["{{ x | upper }}"]          "{% args {{ x | upper }} %}"
+        ["{{ x|default:\"a  b\" }}"] "{% args {{ x|default:\"a  b\" }} %}"
+        ["a{{ x }}b{{ y }}" "c"]     "{% args a{{ x }}b{{ y }} c %}"
+        ["{{\n x\n}}"]               "{% args {{\n x\n}} %}"))
+    (testing "braces that aren't a variable"
+      (are [expected template] (= expected (args template))
+        ["\"{{\"" "x" "\"}}\""] "{% args \"{{\" x \"}}\" %}"
+        ["{{" "x"]             "{% args {{ x %}"))
+    (testing "other delimiters"
+      (is (= ["[{ x }]" "{{" "x" "}}"]
+             (args "[% args [{ x }] {{ x }} %]" {:tag-open \[ :tag-close \]})))))
+  (testing "args of the tags inside of a block"
+    (is (= "{{ x }}"
+           (render "{% outer %}a{% inner {{ x }} %}b{% endouter %}" {}
+                   {:custom-tags {:outer (tag-handler (fn [_ _ content] (-> content :inner :args first))
+                                                      :outer :inner :endouter)}}))))
+  (testing "args of built-in tags are still separated by whitespace"
+    (is (= "1" (render "{% firstof {{ x }} {{ y }} %}" {:y 1})))
+    (is (thrown-with-msg? Exception #"Unrecognized operator in 'if' statement: x"
+                          (render "{% if {{ x }} %}a{% endif %}" {:x 1})))))
+
+(deftest custom-tag-args-validation
+  (let [opts   {:custom-tags {:resolve (tag-handler (fn [args context-map]
+                                                      (string/join "," (map #(resolve-arg % context-map) args)))
+                                                    :resolve)}}
+        render #(render-files {"main.txt" %} {:x "a|b"} opts)]
+    (testing "filters in the variables"
+      (is (= "A|B,a|b,A|B" (render "{% resolve {{x|upper}} {{ x }} {{ x|upper }} %}")))
+      (is (thrown-with-msg? Exception #"Unrecognized filter x\|nope found inside the tag \{% resolve \{\{ x\|nope \}\} %\} on line 2"
+                            (render "\n{% resolve {{ x|nope }} %}"))))
+    (testing "pipes inside of quotes aren't filters"
+      (are [expected template] (= expected (render template))
+        "c|d" "{% resolve \"c|d\" %}"
+        "c|d" "{{y|default:\"c|d\"}}"
+        "yes" "{% if x = \"a|b\" %}yes{% endif %}"
+        "yes" "{% ifequal x \"a|b\" %}yes{% endifequal %}")
+      (is (thrown-with-msg? Exception #"Unrecognized filter"
+                            (render "{{y|default:\"c|d\"|nope}}"))))))
+
 (deftest tag-can-have-filter-args
   ;; #285: this threw a malformed tag arguments exception:
   (is (= "foo" (render "{% if \"{{var}}\" %}foo{% endif %}" {}))))
@@ -1427,7 +1478,12 @@
   (is (= "@foo"                                             ;; literal @foo used when no context map match
          (render "{{name|default:@foo}}" {:name nil})))
   (is (= "quux"                                             ;; test nested lookup
-         (render "{{name|default:@foo.bar.baz}}" {:name nil :foo {:bar {:baz "quux"}}}))))
+         (render "{{name|default:@foo.bar.baz}}" {:name nil :foo {:bar {:baz "quux"}}})))
+  (testing "string keys"
+    (is (= "quux" (render "{{name|default:@foo.bar}}" {"foo" {"bar" "quux"}})))
+    (is (= "quux" (render "{{name|default:@foo.bar}}" {:foo {"bar" "quux"}}))))
+  (testing "nil isn't the same as a missing value"
+    (is (= "" (render "{{name|default:@foo}}" {:foo nil})))))
 
 (deftest filter-get-tests
   (is (= "bar"
@@ -1889,7 +1945,20 @@
       "When arg is a literal string, returns it as is.")
   (is (= "29.99"
          (resolve-arg "29.99" {}))
-      "When arg is a literal number, returns it as is."))
+      "When arg is a literal number, returns it as is.")
+  (testing "When arg starts with @, returns the value it refers to."
+    (are [expected arg] (= expected (resolve-arg arg {:user {:name "<b>" :tags [1 2]} :none nil "key" 1}))
+      "<b>"                      "@user.name"
+      [1 2]                      "@user.tags"
+      {:name "<b>" :tags [1 2]}  "@user"
+      nil                        "@none"
+      1                          "@key"))
+  (testing "When there's no such value, it's just text."
+    (are [expected arg] (= expected (resolve-arg arg {:name "John"}))
+      "@user"      "@user"
+      "@"          "@"
+      "@user-John" "@user-{{name}}"
+      "@name"      "\"@name\"")))
 
 (deftest simple-embed
   (with-pattern-bindings

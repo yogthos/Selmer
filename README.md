@@ -781,14 +781,16 @@ an infix math parsing tag:
 ```
 
 The args passed to the handler by default are not resolved, so if the tag arg contains
-a variable `{{variable}}`, a filter `{{variable|filter}}` or a tag `{% if foo %}bar{% endif %}`,
+a variable `{{variable}}`, a filter `{{variable|filter}}` or a reference `@variable`,
 you will get them as-is inside a string:
 
 ```
 {% custom-tag {{variable}} %} -> "{{variable}}"
 {% custom-tag {{variable|filter}} %} -> "{{variable|filter}}"
-{% custom-tag {% if foo %}bar{% endif %} %} -> "{% if foo %}bar{% endif %}"
+{% custom-tag @variable %} -> "@variable"
 ```
+
+The arg can't have another tag in it, since the first `%}` closes the custom tag.
 
 Similarly, if you have a literal as the arg to a tag, the handler will receive it double quoted:
 
@@ -807,10 +809,15 @@ In both cases, you can use `resolve-arg` to resolve the variable, filter, tag or
 => "Hello Mr John"
 (resolve-arg "Hello John" {})
 => "Hello John"
+(resolve-arg "@user" {:user {:name "John"}})
+=> {:name "John"}
 ```
 
+Use `@variable` when the handler needs the value itself, such as a map or a list. Unlike `{{variable}}`, it's not
+escaped, so the handler has to take care of that when the value ends up in the output.
+
 Here's an example custom tag which works like if/else but if a string ends with some other string,
-and we want to be able to use variables, filters and tags for the string:
+and we want to be able to use variables and filters for the string:
 
 ```clojure
 (add-tag!

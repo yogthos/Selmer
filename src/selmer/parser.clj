@@ -12,7 +12,7 @@
    [clojure.string :as string]
    [selmer.template-parser :refer [preprocess-template]]
    [selmer.filters :refer [filters]]
-   [selmer.filter-parser :refer [compile-filter-body literal?
+   [selmer.filter-parser :refer [compile-filter-body literal? lookup-args
                                  split-value parse-literal]]
    [selmer.tags :refer :all]
    [selmer.util :refer :all]
@@ -502,10 +502,18 @@
   contain templates of any sort, which can itself have variables, filters or
   tags in it, they will be returned resolved, applied and rendered.
 
+  An arg like @user.name returns the value from the context-map the way it is,
+  without converting it to a string or escaping it.
+
   Example:
-    (resolve-arg {{header-name|upper}} {:header-name \"My Page\"})
-    => \"MY PAGE\""
+    (resolve-arg \"{{header-name|upper}}\" {:header-name \"My Page\"})
+    => \"MY PAGE\"
+    (resolve-arg \"@user\" {:user {:name \"John\"}})
+    => {:name \"John\"}"
   [arg context-map]
   (if (literal? arg)
     (parse-literal arg)
-    (render arg context-map)))
+    (let [value ((lookup-args context-map) arg)]
+      (if (= arg value)
+        (render arg context-map)
+        value))))
