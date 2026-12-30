@@ -15,8 +15,12 @@
 (declare read-block preprocess-template wrap-in-expression-tag)
 
 (defn get-tag-params [tag-id block-str]
-  (let [tag-id (re-pattern (str "(?s)^.+?" tag-id "\\s*"))]
-    (-> block-str (s/replace tag-id "") (split *tag-second-pattern*) first trim)))
+  (let [tag-id         (re-pattern (str "(?s)^.+?" tag-id "\\s*"))
+        ^String params (s/replace block-str tag-id "")
+        end            (.indexOf params (str *tag-second* *tag-close*))]
+    (trim (if (neg? end)
+            (first (split params *tag-second-pattern*))
+            (subs params 0 end)))))
 
 ;; ----------------------------------------------------------------------------
 ;; Public utilities.
@@ -55,9 +59,7 @@
 
 (defn- parse-including-tag [tag-name tag-str]
   (let [params
-        (tokenize-tag-args
-         (get-tag-params tag-name
-                         (.replace ^String tag-str "\\" "/")))
+        (tokenize-tag-args (get-tag-params tag-name tag-str))
 
         [source & include-args] params
 
@@ -65,7 +67,7 @@
         (if (= "with" (first include-args))
           (rest include-args)
           include-args)]
-    {:source   (.replaceAll ^String source "\"" "")
+    {:source   (-> source (s/replace "\"" "") (s/replace "\\" "/"))
      :bindings (partition 2 include-args)}))
 
 (defn- wrap-in-with-tag [template bindings]

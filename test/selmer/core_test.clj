@@ -386,6 +386,29 @@
                         "inc.txt"  "<{{x}}>"}
                        {}))))
 
+(deftest include-with-special-characters-in-a-value
+  (are [expected value]
+       (= [expected expected]
+          (for [tag ["{% include \"inc.txt\" with x=VALUE y=\"z\" %}"
+                     "{% embed \"inc.txt\" with x=VALUE y=\"z\" %}{% endembed %}"]]
+            (render-files {"main.txt" (string/replace tag "VALUE" value)
+                           "inc.txt"  "<{{x|safe}}>{{y}}"}
+                          {:n 5})))
+    "<50%>z"        "\"50%\""
+    "<50% off>z"    "\"50% off\""
+    "<%>z"          "\"%\""
+    "<5%>z"         "n|add:\"%\""
+    "<\\d+>z"       "\"\\d+\""
+    "<C:\\a\\b%>z"  "\"C:\\a\\b%\"")
+  (testing "backslashes in the path"
+    (is (= "12" (render "{% include \"templates\\my-include-child.html\" %}" {:foo 1 :bar 2})))))
+
+(deftest block-names-with-a-percent-sign
+  (is (= "<a><child>"
+         (render-files {"base.txt" "<{% block %1 %}a{% endblock %}><{% block %2 %}b{% endblock %}>"
+                        "main.txt" "{% extends \"base.txt\" %}{% block %2 %}child{% endblock %}"}
+                       {}))))
+
 (deftest include-that-ends-with-an-opening-brace
   (is (= "{1}"
          (render-files {"main.txt" "{% include \"inc.txt\" %}{{x}}}"
