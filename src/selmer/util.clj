@@ -78,7 +78,7 @@
   "Keywords can't be added to a sorted map with other keys, because they can't be compared.
   Returns a map without an order in that case."
   [m]
-  (if (and (map? m) (sorted? m) (not-every? keyword? (take 1 (keys m))))
+  (if (and (sorted? m) (map? m) (not-every? keyword? (take 1 (keys m))))
     (into {} m)
     m))
 

@@ -16,10 +16,15 @@
 (defn create-value-mappings [context-map ids value]
   (if (= 1 (count ids))
     (assoc-accessor context-map (first ids) value)
-    (reduce
-      (fn [m [path value]] (assoc-accessor m path value))
-      ;; there can be more names than values
-      context-map (map vector ids (concat value (repeat nil))))))
+    ;; there can be more names than values
+    (loop [context-map context-map
+           ids         (seq ids)
+           values      (seq value)]
+      (if ids
+        (recur (assoc-accessor context-map (first ids) (first values))
+               (next ids)
+               (next values))
+        context-map))))
 
 (defn aggregate-args
   "Splits the args of a for tag into the names and what comes after them, which
