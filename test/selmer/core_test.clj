@@ -661,6 +661,9 @@
     (are [template] (= "[1][2]" (render template {:xs [1 2]}))
       "{% for x in xs|safe %}[{{x}}]{% endfor %}"
       "{% with ys=xs|safe %}{% for x in ys %}[{{x}}]{% endfor %}{% endwith %}"))
+  (testing "errors have the filters that are in the template"
+    (is (thrown-with-msg? Exception #"'foo\.x\|default:5\|take:2' and filter 'take:2'"
+                          (render "{% for x in foo.x|default:5|take:2 %}{{x}}{% endfor %}" {:foo {:x 1}}))))
   (testing "a list that only looks like something that is marked as safe"
     (are [expected xs]
          (= expected

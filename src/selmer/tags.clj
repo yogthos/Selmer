@@ -3,7 +3,7 @@
     clojure.java.io
     [clojure.string :as str]
     selmer.node
-    [selmer.filter-parser :refer [arg-values literal? parse-literal safe-filter compile-filter-body get-accessor escape-html escape-html*
+    [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body get-accessor escape-html escape-html*
                                   split-value unwrap-safe]]
     [selmer.filters :refer [filters]]
     [selmer.util :refer :all])
@@ -31,6 +31,7 @@
           (remove empty?))
      items]))
 
+;; The for tag doesn't need these two anymore, but they're public.
 (defn compile-filters [items filter-names]
   (map #(compile-filter-body (str items "|" %) false) filter-names))
 
@@ -48,23 +49,16 @@
         empty-content (get-in content [:empty :content])
         [ids [_ items]] (aggregate-args args)
         ids           (map parse-accessor ids)
-        [items & filter-names] (when items (split-value items))
-        ;; Each filter looks up the result of the one in front of it. It has a name
-        ;; of its own, since the items can be a literal or a path like foo.bar.
-        for-items     "selmer/items"
-        filters       (compile-filters for-items filter-names)
-        item-keys     (parse-accessor items)]
+        path          (first (split-value items))
+        unfiltered    (compile-filter-body path false)
+        filtered      (compile-filter-body items false)]
     (fn [context-map]
-      (let [buf              (StringBuilder.)
-            unfiltered-items (if (literal? items)
-                               (parse-literal items)
-                               (reduce get-accessor context-map item-keys))]
-
-        (if (and (nil? unfiltered-items) (not empty-content))
+      (let [buf (StringBuilder.)]
+        (if (and (not empty-content) (nil? (unfiltered context-map)))
           ;item was not in the context map and it didn't have an {% empty %} fallback
-          (.append buf (*missing-value-formatter* {:tag-name :for :args item-keys} context-map))
+          (.append buf (*missing-value-formatter* {:tag-name :for :args (parse-accessor path)} context-map))
           ;item was in context map, keep going
-          (let [items  (apply-filters unfiltered-items filters context-map for-items)
+          (let [items  (filtered context-map)
                 items  (if (:selmer/safe (meta items)) (unwrap-safe items) items)
                 length (count items)]
             (if (and empty-content (empty? items))
