@@ -10,7 +10,8 @@
             [selmer.util :refer :all]
             [clojure.java.io :as io]
             [clojure.string :as string]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [clojure.walk :as walk])
   (:import java.util.Locale
            java.io.File
            (java.io StringReader ByteArrayInputStream)))
@@ -904,6 +905,50 @@
     (= (fix-line-sep "<html>\n<body>\n<ul>\n\n\t<li>\n\t\n\ttest\n\t\n\t</li>\n\n\t<li>\n\t\n\ttest1\n\t\n\t</li>\n \n</ul>\n</body>\n</html>")
        (render-template (parse parse-input (str path "nested-for.html"))
                         {:name "Bob" :users [[{:name "test"}] [{:name "test1"}]]}))))
+
+(defn- with-string-keys
+  "The same data with a string for each keyword."
+  [data]
+  (walk/postwalk #(if (keyword? %) (subs (str %) 1) %) data))
+
+;; https://github.com/yogthos/Selmer/issues/121
+(deftest nested-for-with-dots-in-names
+  (let [data {:my.app/res [{:x.y/a "A1" :x.c [{:p.q/aa "AA1" :n.n 2} {:p.q/aa "AA2" :n.n 1}]}
+                           {:x.y/a "A2" :x.c []}
+                           {:x.y/a "A3"}]}]
+    (are [expected s] (= expected (render s data) (render s (with-string-keys data)))
+      "A1(AA1)(AA2)A2A3"
+      "{% for i in my..app/res %}{{i.x..y/a}}{% for j in i.x..c %}({{j.p..q/aa}}){% endfor %}{% endfor %}"
+
+      "A1(AA1)(AA2)A2(none)A3(none)"
+      "{% for i in my..app/res %}{{i.x..y/a}}{% for j in i.x..c %}({{j.p..q/aa}}){% empty %}(none){% endfor %}{% endfor %}"
+
+      "A1(AA2)A2A3"
+      "{% for i in my..app/res %}{{i.x..y/a}}{% for j in i.x..c|drop:1 %}({{j.p..q/aa}}){% endfor %}{% endfor %}"
+
+      "(AA1)(AA2)"
+      "{% for i in my..app/res %}{% with cs=i.x..c %}{% for j in cs %}({{j.p..q/aa}}){% endfor %}{% endwith %}{% endfor %}"
+
+      "AA1"
+      "{% for i in my..app/res %}{% for j in i.x..c %}{% if j.n..n > 1 %}{{j.p..q/aa}}{% endif %}{% endfor %}{% endfor %}"
+
+      "(-AA1)(AA1-AA2)"
+      "{% for i in my..app/res %}{% for j in i.x..c %}({{forloop.previous.j.p..q/aa}}-{{j.p..q/aa}}){% endfor %}{% endfor %}"
+
+      "(A1 AA1)(A1 AA2)"
+      "{% for a..b in my..app/res %}{% for c..d/e in a..b.x..c %}({{a..b.x..y/a}} {{c..d/e.p..q/aa}}){% endfor %}{% endfor %}"))
+  (testing "three levels"
+    (is (= "123,124,"
+           (render "{% for i in xs %}{% for j in i.a..b %}{% for k in j.c..d %}{{i.n..n}}{{j.n..n}}{{k}},{% endfor %}{% endfor %}{% endfor %}"
+                   {:xs [{:n.n 1 :a.b [{:n.n 2 :c.d [3 4]}]}]}))))
+  (testing "in a file, along with an include"
+    (is (= "A1(AA1)(AA2)"
+           (render-files {"main.txt" "{% for i in res %}{{i.x..y/a}}{% for j in i.x..c %}{% include \"cell.txt\" with v..w=j.p..q/aa %}{% endfor %}{% endfor %}"
+                          "cell.txt" "({{v..w}})"}
+                         {:res [{:x.y/a "A1" :x.c [{:p.q/aa "AA1"} {:p.q/aa "AA2"}]}]}))))
+  (testing "known variables"
+    (is (= #{[:my.app/res] [:x.y :z]}
+           (known-variable-paths "{% for i in my..app/res %}{% for j in i.x..c %}{{j.p..q/aa}}{{x..y.z}}{% endfor %}{% endfor %}")))))
 
 (deftest test-map-lookup
   (is (= (render "{{foo}}" {:foo {:bar 42}})
