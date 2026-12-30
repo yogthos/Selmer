@@ -370,14 +370,8 @@
   and context map. Returns string - new URI built with value of
   `selmer/context` context parameter in mind. `uri` can be a string literal or
   name of context parameter (filters also supported)."
-  [^String uri {context :selmer/context :as context-map}]
-  (let [literal? (and (.startsWith uri "\"") (.endsWith uri "\""))
-        uri
-                 (if literal?
-                   (.replace uri "\"" "")                   ; case of {% style "/css/foo.css" %}
-                   (-> uri                                  ; case of {% style context-param|some-filter:arg1:arg2 %}
-                       (compile-filter-body)
-                       (apply [context-map])))
+  [uri {context :selmer/context :as context-map}]
+  (let [uri     ((compile-filter-body uri) context-map)
         uri-str (str (escape-html context) uri)]
     (if-let [[_ initial-slashes the-rest] (re-matches #"^(/+)(.*)" uri-str)]
       (let [^String rest-part (or the-rest "")]

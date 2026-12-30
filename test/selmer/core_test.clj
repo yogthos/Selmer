@@ -791,6 +791,21 @@
    (= "<link href=\"css/screen.css\" rel=\"stylesheet\" type=\"text/css\" />"
       (render "{% style path %}" {:path "css/screen.css"}))))
 
+(deftest script-style-quoted-uri
+  (are [uri s] (= [(str "<script src=\"" uri "\" type=\"application/javascript\"></script>")
+                   (str "<link href=\"" uri "\" rel=\"stylesheet\" type=\"text/css\" />")]
+                  [(render (str "{% script " s " %}") {:v "?x&y"})
+                   (render (str "{% style " s " %}") {:v "?x&y"})])
+    "/A"         "\"/a\"|upper"
+    "/a"         "\"/a\"|default:\"/b\""
+    "/a-1"       "\"/a\"|add:\"-1\""
+    "/A-1"       "\"/a\"|upper|add:\"-1\""
+    "/a?x&amp;y" "\"/a\"|add:@v"
+    "/a?x&y"     "\"/a?x&y\""
+    "/a|b"       "\"/a|b\""
+    "/a b"       "\"/a b\""
+    ""           "\"\""))
+
 (deftest script-async
   (is
     (= "<script async src=\"/js/site.js\" type=\"application/javascript\"></script>"
@@ -827,7 +842,6 @@
     (= "<script src=\"/js/site.js\" type=\"application/javascript\"></script>"
        (render "{% script \"/js/site.js\" %}" {}))))
 
-;; Tests for namespaced keys (issue #325)
 (deftest script-args
   (testing "delimiters in doublequotes"
     (is (= "<script src=\"/a.js\" type=\"text/javascript; charset=utf-8\"></script>"
@@ -838,6 +852,7 @@
     (is (thrown-with-msg? Exception #"invalid arguments passed to tag: \[\"async\"\]"
                           (render "{% script \"/a.js\" async %}" {})))))
 
+;; Tests for namespaced keys (issue #325)
 (deftest script-namespaced-async
   (is
     (= "<script async src=\"/js/site.js\" type=\"application/javascript\"></script>"
