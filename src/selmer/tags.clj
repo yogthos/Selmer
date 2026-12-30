@@ -47,6 +47,10 @@
   (ex-info (str "invalid arguments passed to '" tag-name "' tag: " (vec args))
            {:args args}))
 
+(defn- check-args [tag-name args]
+  (when (empty? args)
+    (throw (invalid-args tag-name args))))
+
 (defn for-handler [args tag-content render rdr]
   ;; there has to be something after the "in"
   (when-not (some #{"in"} (butlast args))
@@ -302,11 +306,13 @@
 
 
 (defn ifequal-handler [args tag-content render rdr]
+  (check-args "ifequal" args)
   (let [{:keys [ifequal else]} (tag-content rdr :ifequal :else :endifequal)
         args (parse-eq-args args)]
     (compare-tag args equal-values? render ifequal else)))
 
 (defn ifunequal-handler [args tag-content render rdr]
+  (check-args "ifunequal" args)
   (let [{:keys [ifunequal else]} (tag-content rdr :ifunequal :else :endifunequal)
         args (parse-eq-args args)]
     (compare-tag args (complement equal-values?) render ifunequal else)))
@@ -405,7 +411,8 @@
   deprecated. Please use `:selmer/async` and `:selmer/defer` instead to avoid
   conflicts with your own context data. The `:type` key is no longer supported
   in the context map; use `:selmer/type` instead."
-  [[^String uri & args] _ _ _]
+  [[^String uri & args :as all-args] _ _ _]
+  (check-args "script" all-args)
   (let [args
         (->> args
              tokenize-tag-args
@@ -435,7 +442,8 @@
   attribute is built accounting value of `selmer/context` context parameter and
   `uri` can be a string literal or name of context parameter (filters also
   supported)."
-  [[^String uri] _ _ _]
+  [[^String uri :as args] _ _ _]
+  (check-args "style" args)
   (fn [context-map]
     (let [href-attr-val (build-uri-for-script-or-style-tag uri context-map)]
       (str "<link href=\"" href-attr-val "\" rel=\"stylesheet\" type=\"text/css\" />"))))
@@ -444,6 +452,7 @@
 (def ^:dynamic *cycle-positions* nil)
 
 (defn cycle-handler [args _ _ _]
+  (check-args "cycle" args)
   (let [fields    (vec args)
         id        (Object.)
         ;; for a tag that's rendered without render-template

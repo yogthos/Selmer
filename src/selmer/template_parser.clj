@@ -46,9 +46,15 @@
 (defn string->reader [string]
   (reader (StringReader. string)))
 
+(defn- check-template-name [tag-name template]
+  (when (empty? template)
+    (validator/validation-error "No template supplied for the tag"
+                                {:tag-type :expr :tag-name tag-name} nil nil))
+  template)
+
 (defn get-parent [tag-str]
-  (let [template (get-tag-params "extends" tag-str)]
-    (.substring ^String template 1 (dec (.length ^String template)))))
+  (->> (s/replace (get-tag-params "extends" tag-str) #"^[\"']|[\"']$" "")
+       (check-template-name "extends")))
 
 (defn write-tag? [buf super-tag? existing-block blocks-to-close omit-close-tag?]
   (and buf
@@ -67,7 +73,8 @@
         (if (= "with" (first include-args))
           (rest include-args)
           include-args)]
-    {:source   (-> source (s/replace "\"" "") (s/replace "\\" "/"))
+    {:source   (->> (-> (str source) (s/replace "\"" "") (s/replace "\\" "/"))
+                    (check-template-name tag-name))
      :bindings (partition 2 include-args)}))
 
 (defn- wrap-in-with-tag [template bindings]

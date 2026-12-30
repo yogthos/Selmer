@@ -114,6 +114,31 @@
     (is (thrown-with-msg? Exception #"No variable supplied for the tag \{\{\}\} on line 2 for template"
                           (render-files {"main.txt" "a\n{{}}"} {})))))
 
+(deftest tags-without-args
+  (are [tag s] (= (str "invalid arguments passed to '" tag "' tag: []")
+                  (try (render s {})
+                       (catch Exception e (.getMessage e))))
+    "script"    "{% script %}"
+    "style"     "{% style %}"
+    "cycle"     "{% cycle %}"
+    "ifequal"   "{% ifequal %}a{% endifequal %}"
+    "ifunequal" "{% ifunequal %}a{% endifunequal %}")
+  (are [s] (thrown-with-msg? Exception #"No template supplied for the tag \{% (include|embed|extends) %\}"
+                             (render s {}))
+    "{% include %}"
+    "{% include \"\" %}"
+    "{% embed %}{% endembed %}"
+    "{% extends %}"
+    "{% extends \"\" %}"))
+
+(deftest extends-without-quotes
+  (are [tag] (= "<1>" (render-files {"main.txt" (str tag "{% block a %}1{% endblock %}")
+                                     "base.txt" "<{% block a %}{% endblock %}>"}
+                                    {}))
+    "{% extends \"base.txt\" %}"
+    "{% extends 'base.txt' %}"
+    "{% extends base.txt %}"))
+
 (deftest custom-handler-test
   (let [handler (tag-handler
                   (fn [args context-map content]
