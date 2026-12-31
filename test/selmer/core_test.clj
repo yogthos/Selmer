@@ -86,6 +86,7 @@
         "a" "{% if x %}a{% elif x != 5 %}b{% endif %}"
         "a" "{% if x %}a{% else %}{{x|nope}}{% endif %}"
         "a" "{% if any x y|nope %}a{% endif %}"
+        "4" "{% firstof x | y|nope %}"
         "4" "{% firstof x y|nope %}"))
     (testing "a filter that's added after the first render"
       (let [template (parse parse-input (StringReader. "{{x|added-later}}"))]
@@ -918,7 +919,19 @@
     (are [expected template] (= expected (render template {:x "Ab"}))
       "AB" "{% firstof x | upper %}"
       "AB" "{% firstof y | lower x | upper %}"
-      "ab" "{% firstof \"AB\" | lower x %}"))
+      "ab" "{% firstof \"AB\" | lower x %}"
+      "AB" "{% firstof x | upper y|nope %}")
+    (testing "it's only a filter if there's one with that name"
+      (is (= "Ab" (render "{% firstof x | nope|upper %}" {:x "Ab"})))
+      (is (thrown? Exception (render "{% firstof y | nope|upper %}" {:x "Ab"})))
+      (is (= #{:x} (known-variables "{% firstof x | upper %}"))))
+    (testing "a filter that's added after the template is parsed"
+      (let [template (parse parse-input (StringReader. "{% firstof x | added-later %}"))]
+        (add-filter! :added-later #(str % "!"))
+        (try
+          (is (= "a!" (render-template template {:x "a"})))
+          (finally
+            (remove-filter! :added-later))))))
   (testing "text in doublequotes stays the same"
     (are [expected template] (= expected (render template {}))
       "a | b"   "{% with a=x | default:\"a | b\" %}{{a}}{% endwith %}"
@@ -927,7 +940,6 @@
     (are [template] (thrown-with-msg? Exception #"nope" (render template {:xs [1] :x 1}))
       "{% for x in xs | nope %}{{x}}{% endfor %}"
       "{% with a=x | nope %}{{a}}{% endwith %}"
-      "{% firstof x | nope|upper %}"
       "{% if any x | nope %}a{% endif %}"))
   (testing "it's still an error if there's nothing on one side of the pipe"
     (are [template] (thrown? Exception (render template {:x 1}))

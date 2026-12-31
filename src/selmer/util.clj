@@ -221,18 +221,23 @@
 (defn join-filters
   "Removes the whitespace around the pipes in the args of a tag. They are separated by
   whitespace, so foo | upper would be three of them. A pipe in doublequotes isn't changed, or
-  one that doesn't have something on both sides."
-  [args]
-  (string/replace args #"\"[^\"]*\"|(?<=[^\s|])\s*\|\s*(?=[^\s|])"
-                  (fn [^String match]
-                    (if (.startsWith match "\"") match "|"))))
+  one that doesn't have something on both sides. With filter? it also has to be true for the
+  name behind the pipe."
+  ([args]
+   (join-filters args (constantly true)))
+  ([args filter?]
+   (string/replace args #"\"[^\"]*\"|(?<=[^\s|])\s*\|\s*(?=[^\s|])(?=([^\s|:]*))"
+                   (fn [[match filter-name]]
+                     ;; text in doublequotes doesn't have one
+                     (if (and filter-name (filter? filter-name)) "|" match)))))
 
 (def ^:private tags-with-filters
-  #{"if" "elif" "ifequal" "ifunequal" "firstof" "for" "with" "script" "style"})
+  #{"if" "elif" "ifequal" "ifunequal" "for" "with" "script" "style"})
 
 (defn- join-tag-filters
   "The spaces around a pipe don't matter in tags that can have filters. In cycle and now a
-  pipe is text, and custom tags get their args the way they're written."
+  pipe is text, and custom tags get their args the way they're written. For firstof it depends
+  on the filters, see selmer.tags/firstof-args."
   [tag-type text]
   (let [[_ tag-name args] (when (and (= :expr tag-type) (spaced-pipe? text))
                             (re-matches #"(?s)\s*([^\s\"]+)(.*)" text))]

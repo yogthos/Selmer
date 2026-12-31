@@ -6,7 +6,7 @@
     [selmer.accessor :refer [assoc-accessor entry->vector get-accessor]]
     [selmer.filter-parser :refer [arg-values safe-filter compile-filter-body compile-items
                                   escape-html escape-html* split-value unwrap-safe]]
-    [selmer.filters :refer [filters]]
+    [selmer.filters :refer [filters get-filter]]
     [selmer.util :refer :all])
   (:import [selmer.node TextNode]))
 
@@ -345,12 +345,26 @@
     (fn [_]
       (render (filter (partial instance? selmer.node.TextNode) content) {}))))
 
-(defn first-of-handler [args _ _ _]
+(defn- firstof-args
+  "Joins the filters that have spaces around the pipe, as in foo | upper. If there's no filter
+  with that name then the pipe is an arg too. It's only an error when it's used, which it isn't
+  if there's a value in front of it."
+  [args]
+  (if (some #(or (str/starts-with? % "|") (str/ends-with? % "|")) args)
+    (re-seq #"(?:[^\s\"]|\"[^\"]*\")+" (join-filters (str/join " " args) get-filter))
+    args))
+
+(defn- compile-firstof [args]
   (let [; false has to be left out before it's converted to the string "false"
-        args (mapv #(compile-later compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x))) args)]
+        args (mapv #(compile-later compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x)))
+                   (firstof-args args))]
     (fn [context-map]
       (or (some #(text (not-blank (% context-map))) args)
           ""))))
+
+(defn first-of-handler [args _ _ _]
+  ;; a filter can be added after the template is parsed
+  (compile-later compile-firstof args))
 
 (defn read-verbatim [rdr]
   (first (read-until-tag rdr "endverbatim")))
@@ -621,11 +635,12 @@
   with aren't here, since they also set variables."
   [{:keys [tag-name args]}]
   (case tag-name
-    (:if :elif)                         (if-operands args)
-    (:ifequal :ifunequal :firstof :sum) args
-    :style                              (take 1 args)
-    :script                             (cons (first args)
-                                              (map second (partition 2 (tokenize-tag-args (rest args)))))
+    (:if :elif)                (if-operands args)
+    (:ifequal :ifunequal :sum) args
+    :firstof                   (firstof-args args)
+    :style                     (take 1 args)
+    :script                    (cons (first args)
+                                     (map second (partition 2 (tokenize-tag-args (rest args)))))
     ;; It's not known what a custom tag does with its args, so they could all be
     ;; variables, except for operators. They can also look like foo=bar or @bar.
     (when-not (built-in-tags tag-name)
