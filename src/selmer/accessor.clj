@@ -31,6 +31,11 @@
   [x]
   (or (sequential? x) (instance? java.util.List x)))
 
+(defn java-map?
+  "Checks for a map that isn't one of Clojure's."
+  [x]
+  (and (instance? java.util.Map x) (not (map? x))))
+
 (defn entry->vector
   "An entry of a Java map isn't a list with the key and the value, like it is in Clojure.
   Anything else is returned as is."
@@ -52,12 +57,12 @@
       (if int? (nth (seq m) n not-found) not-found)
 
       :else
-      (let [s (str n)
-            v (lookup m n (lookup m (keyword s) (lookup m s not-found)))]
-        ;; 1 isn't the same key as (int 1) in a Java map
-        (if (and int? (identical? not-found v) (instance? java.util.Map m))
-          (lookup m (int n) not-found)
-          v)))))
+      (let [s     (str n)
+            other (lookup m (keyword s) (lookup m s not-found))]
+        (lookup m n (if (and int? (java-map? m))
+                      ;; 1 isn't the same key as (int 1) there
+                      (lookup m (int n) other)
+                      other))))))
 
 (defn- starts-with-digit? [^String s]
   (and (pos? (.length s))

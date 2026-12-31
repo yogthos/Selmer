@@ -4,7 +4,7 @@ The first argument to the fn is always the value obtained from the context
 map. The rest of the arguments are optional and are always strings."
   (:require
     [clojure.string :as s]
-    [selmer.accessor :refer [entry->vector get-accessor]]
+    [selmer.accessor :refer [entry->vector get-accessor java-map?]]
     [selmer.util :as u])
   (:import
     java.util.Locale
@@ -130,7 +130,7 @@ map. The rest of the arguments are optional and are always strings."
 (defn- sortable
   "The entries of a Java map can't be compared."
   [coll]
-  (if (and (instance? java.util.Map coll) (not (map? coll)))
+  (if (java-map? coll)
     (map entry->vector coll)
     coll))
 

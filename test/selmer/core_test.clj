@@ -2343,7 +2343,9 @@
         "5 2" "{% with m.x=5 %}{{m.x}} {{m.y.z}}{% endwith %}"
         "1 5" "{% with m.y.z=5 %}{{m.x}} {{m.y.z}}{% endwith %}"
         "1 5" "{% with m.w=5 %}{{m.x}} {{m.w}}{% endwith %}")
-      (is (= (java-map "x" 1 "y" (java-map "z" 2)) m) "but not in the original")))
+      (is (= (java-map "x" 1 "y" (java-map "z" 2)) m) "but not in the original"))
+    (testing "and it's still the same key that's used for a number"
+      (is (= "a a" (render "{{m.0}} {% with m.x=1 %}{{m.0}}{% endwith %}" {:m (java-map "0" "c" :0 "b" (int 0) "a")})))))
   (testing "the context map"
     (are [expected s] (= expected
                          (render s (java-map "a" 1 "xs" [1 2] "s" "<b>"))
