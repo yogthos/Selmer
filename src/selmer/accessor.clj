@@ -104,29 +104,47 @@
     m
     (assoc m k v)))
 
+(defn- assoc-any
+  "Same as assoc, except that k can be any key. A Java map is copied, and a sorted map loses
+  its order if k can't be compared with the keys in it."
+  [m k v]
+  (cond
+    (not (map? m))
+    (assoc (u/unsorted-map m) k v)
+
+    (sorted? m)
+    (try
+      (assoc m k v)
+      (catch ClassCastException _
+        (assoc (into {} m) k v)))
+
+    :else
+    (assoc m k v)))
+
+(defn- array? [x]
+  (and (some? x) (not (coll? x)) (-> ^Object x .getClass .isArray)))
+
 (defn- assoc-key
   "Same as assoc, except that the other keys that k can have are set too if they're there."
   [m k v]
   (cond
     (keyword? k)
-    (-> (u/unsorted-map m)
-        (assoc k v)
+    (-> (assoc-any m k v)
         (replace-key (string-key k) v))
 
     ;; k is a string if it has leading zeros
-    (list-like? m)
+    (or (list-like? m) (array? m))
     (assoc (if (vector? m) m (vec m))
            (if (string? k) (u/parse-index k) k)
            v)
 
     (integer? k)
-    (-> (u/unsorted-map m)
-        (assoc k v)
+    (-> (assoc-any m k v)
         (replace-key (keyword (str k)) v)
         (replace-key (str k) v))
 
     :else
-    (assoc (u/unsorted-map m) k v)))
+    (assoc-any m k v)))
 
 (defn- assoc-path [m path i v]
   (let [k    (nth path i nil)

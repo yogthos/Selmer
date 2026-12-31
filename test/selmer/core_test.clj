@@ -2280,9 +2280,10 @@
       ""     "{{y|default:@m.1}}"         {"1" nil}
       "@m.1" "{{y|default:@m.1}}"         {"2" nil}))
   (testing "with only sets one of the values"
-    (doseq [m [{5 2 6 3} {:5 2 :6 3} {"5" 2 "6" 3} (sorted-map "5" 2 "6" 3)]]
+    (doseq [m [{5 2 6 3} {:5 2 :6 3} {"5" 2 "6" 3}
+               (sorted-map 5 2 6 3) (sorted-map :5 2 :6 3) (sorted-map "5" 2 "6" 3)]]
       (is (= "1 3" (render "{% with m.5=1 %}{{m.5}} {{m.6}}{% endwith %}" {:m m}))))
-    (doseq [xs [[1 2] '(1 2) (map inc [0 1])]]
+    (doseq [xs [[1 2] '(1 2) (map inc [0 1]) (java.util.ArrayList. [1 2]) (int-array [1 2])]]
       (is (= "5 2" (render "{% with xs.0=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs})))
       (is (= "1 5" (render "{% with xs.01=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs}))))
     (is (= "5 2" (render "{% with m.01=5 %}{{m.01}} {{m.02}}{% endwith %}" {:m {"01" 1 "02" 2}})))
@@ -2294,7 +2295,13 @@
           {5 2}
           {:5 2}
           {"5" 2})
-        (finally (remove-tag! :values))))))
+        (finally (remove-tag! :values)))))
+  (testing "a sorted map stays in order, unless the key can't be compared with the others"
+    (let [numbers (range 1 13)]
+      (are [expected m] (= expected (render "{% with m.3=0 %}{% for k,v in m %}{{k}} {% endfor %}{% endwith %}" {:m m}))
+        "1 2 3 4 5 6 7 8 9 10 11 12 " (into (sorted-map) (zipmap numbers numbers))
+        "12 11 10 9 8 7 6 5 4 3 2 1 " (into (sorted-map-by >) (zipmap numbers numbers)))
+      (is (= "0 12" (render "{% with m.a=0 %}{{m.a}} {{m.12}}{% endwith %}" {:m (into (sorted-map) (zipmap numbers numbers))}))))))
 
 (deftest java-maps
   (testing "a loop over a map"
