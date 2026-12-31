@@ -2406,7 +2406,8 @@
       {:1 "a"}
       {"1" "a"}))
   (testing "the key as it is comes first"
-    (is (= "s k" (render "{{m|get:a}} {{m|get:@k}}" {:m {"a" "s" :a "k"} :k :a}))))
+    (is (= "s k" (render "{{m|get:a}} {{m|get:@k}}" {:m {"a" "s" :a "k"} :k :a})))
+    (is (= "1" (render "{{m|get:a:@default}}" {:m {"a" 1 :a 2} :default 1})) "even if it's the same as the default"))
   (testing "a table"
     (is (= "1,2;3,;"
            (render "{% for row in rows %}{{row|get:@cols.0}},{{row|get:@cols.1}};{% endfor %}"

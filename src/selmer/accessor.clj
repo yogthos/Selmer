@@ -90,12 +90,14 @@
        (lookup-other m k nil)
        v)))
   ([m k not-found]
-   (let [v (lookup m k not-found)]
-     (if (or (nil? v) (identical? not-found v))
-       ;; nil is a value too, unless there's another one
-       (let [other (lookup-other m k not-found)]
-         (if (identical? not-found other) v other))
-       v))))
+   ;; not-found can be the same as one of the values, so it's only used at the end
+   (let [v (lookup m k ::missing)
+         v (if (or (nil? v) (identical? ::missing v))
+             ;; nil is a value too, unless there's another one
+             (let [other (lookup-other m k ::missing)]
+               (if (identical? ::missing other) v other))
+             v)]
+     (if (identical? ::missing v) not-found v))))
 
 (defn- replace-key [m k v]
   (if (identical? ::missing (lookup m k ::missing))
