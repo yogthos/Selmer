@@ -200,6 +200,24 @@
     :else
     #"(?:[^\s\"]|\"[^\"]*\")+"))
 
+(defn- spaced-pipe?
+  "Checks for a pipe with whitespace next to it. It's called for each tag, and a regex would
+  take much longer."
+  [^String s]
+  (loop [i (.indexOf s "|")]
+    (cond
+      (neg? i)
+      false
+
+      (or (and (pos? i)
+               (Character/isWhitespace (.charAt s (dec i))))
+          (and (< (inc i) (.length s))
+               (Character/isWhitespace (.charAt s (inc i)))))
+      true
+
+      :else
+      (recur (.indexOf s "|" (inc i))))))
+
 (defn join-filters
   "Removes the whitespace around the pipes that are outside of doublequotes. The args of a
   tag are separated by whitespace, so foo | upper would be three of them."
@@ -213,7 +231,7 @@
   an arg of its own, and custom tags get their args the way they're written."
   [tag-type text]
   (if (and (= :expr tag-type)
-           (string/includes? text "|")
+           (spaced-pipe? text)
            (#{"for" "with" "script" "style"} (re-find #"[^\s\"]+" text)))
     (join-filters text)
     text))
