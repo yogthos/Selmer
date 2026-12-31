@@ -2079,7 +2079,12 @@
       {:foo nil}
       {"foo" nil}
       {"foo" {"baz" nil}}
-      {"foo" (sorted-map "baz" nil)})))
+      {"foo" (sorted-map "baz" nil)}))
+  (testing "only dots is a literal too"
+    (are [arg] (= arg (render (str "{{name|default:" arg "}}") {}))
+      "@."
+      "@.."
+      "@...")))
 
 (deftest sorted-map-lookup
   (testing "the keys are compared, so a keyword can't be looked up in a map with strings"

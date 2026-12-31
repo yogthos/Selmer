@@ -79,7 +79,8 @@ to the filters. Only strips enclosing doublequotes for now."
   "Returns the path for an argument like @foo.bar, or nil if it's a literal."
   [^String arg]
   (when (and (> (count arg) 1) (.startsWith arg "@"))
-    (parse-accessor (subs arg 1))))
+    ;; there's nothing left of @. without the dot
+    (not-empty (parse-accessor (subs arg 1)))))
 
 (defn lookup-args
   "Given a context map, return a function that accepts a filter
@@ -88,8 +89,8 @@ to the filters. Only strips enclosing doublequotes for now."
   [context-map]
   (fn [arg]
     (if-let [accessor (reference-path arg)]
-      (let [parent (reduce get-accessor context-map (butlast accessor))
-            value  (get-accessor parent (last accessor) ::missing)]
+      (let [parent (reduce get-accessor context-map (pop accessor))
+            value  (get-accessor parent (peek accessor) ::missing)]
         ;; nil can be the value too, it's only a literal if there's nothing there
         (if (identical? ::missing value) arg value))
       arg)))

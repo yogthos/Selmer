@@ -480,7 +480,7 @@ string, since it can be a key that's written like that too."
   [ks]
   (mapv (fn [^String s]
           (if-let [n (parse-index s)]
-            (if (= s (str n)) n s)
+            (if (and (.startsWith s "0") (> (.length s) 1)) s n)
             (keyword s)))
         ks))
 
