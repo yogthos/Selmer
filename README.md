@@ -332,6 +332,12 @@ name of the variable. The filters are separated using the `|` character.
 For example, if we wanted to convert the variable to upper case we could write `{{user-name|upper}}`. When
 rendered with `{:user-name "Yogthos"}` it would produce `YOGTHOS` as its output.
 
+There can be spaces around the `|`, and it works the same way in tags like `for`, `with` and `if`:
+
+`(render "{% for x in xs | sort %}{{ x }}{% endfor %}" {:xs [3 1 2]})` => `"123"`
+
+A custom tag gets its arguments the way they are written, so `foo | upper` is three of them there.
+
 Some filters can take parameters. `{{domain|hash:"md5"}}` rendered with `{:domain "example.org"}` would produce
 `1bdf72e04d6b50c82a48c7e4dd38cc69`. If a parameter begins with `@` it will be looked up in the context map and,
 if found, will be replaced with its value before
