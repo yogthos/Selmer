@@ -239,11 +239,12 @@
   pipe is text, and custom tags get their args the way they're written. For firstof it depends
   on the filters, see selmer.tags/firstof-args."
   [tag-type text]
-  (let [[_ tag-name args] (when (and (= :expr tag-type) (spaced-pipe? text))
-                            (re-matches #"(?s)\s*([^\s\"]+)(.*)" text))]
-    (if (contains? tags-with-filters tag-name)
-      (str tag-name (join-filters args))
-      text)))
+  (if (and (= :expr tag-type) (spaced-pipe? text))
+    (let [[_ tag-name args] (re-matches #"(?s)\s*([^\s\"]+)(.*)" text)]
+      (if (contains? tags-with-filters tag-name)
+        (str tag-name (join-filters args))
+        text))
+    text))
 
 (defn- tag-info [tag-type text]
   (let [[_ text] (trim-dashes text)
