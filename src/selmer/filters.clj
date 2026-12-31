@@ -138,7 +138,7 @@ map. The rest of the arguments are optional and are always strings."
   "Returns a function that gets the value to sort an item by. The name can be written like in
   a tag, but the dots in a key don't have to be escaped."
   [k]
-  (let [path (when (string? k) (u/parse-accessor k))
+  (let [path (when (string? k) (not-empty (u/parse-accessor k)))
         k    (or (keyword k) k)]
     (if (or (nil? path) (= [k] path))
       #(get-accessor % k)

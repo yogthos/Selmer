@@ -818,6 +818,7 @@
         "zz"
         "n.zz"
         "z.z"
+        "."
         7
         nil)))
   (testing "a list of lists"
