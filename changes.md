@@ -1,3 +1,14 @@
+* 1.13.7
+  - [whitespace control](https://github.com/yogthos/Selmer/pull/348)
+  - [`last` returns nil for empty vectors](https://github.com/yogthos/Selmer/pull/349)
+  - [`known-variables` reads tag arguments the way the tags do](https://github.com/yogthos/Selmer/pull/350)
+  - [`for` tags accept defaults for missing lists](https://github.com/yogthos/Selmer/pull/351)
+  - [names with dots and numeric lookups in tags, nested loops and filters](https://github.com/yogthos/Selmer/pull/352), Java maps work in loops, `with` and `sort-by`
+  - filters can have spaces around `|` in `for`, `with`, `if`, `ifequal` and `firstof`
+  - comparisons use the value instead of its escaped text, and numbers are not rounded before `<` or `>`
+  - `linebreaks` handles `\r\n`, `hash:sha` works on Jolt, and `hash` keeps leading zeros
+  - templates with a space in the path reload, unknown filters and `cycle` no longer leak between renders
+  - clearer errors for tags with missing or wrong arguments
 * 1.13.6
   - security: [escape context values in the `email` and `phone` filters, `script`, `style` and `sum` tags, and literals with filters that take an `@` argument](https://github.com/yogthos/Selmer/pull/346)
   - security: [escape the input of `linebreaks` and `linebreaks-br`](https://github.com/yogthos/Selmer/pull/347). `|safe` is no longer needed after them; to keep trusted HTML in the value use `{{x|safe|linebreaks}}` - **breaking change**
