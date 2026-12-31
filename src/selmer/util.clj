@@ -75,11 +75,19 @@
     (if-not (== -1 ch) (char ch))))
 
 (defn unsorted-map
-  "Keywords can't be added to a sorted map with other keys, because they can't be compared.
-  Returns a map without an order in that case."
+  "Keywords can't be added to a sorted map with other keys, because they can't be compared,
+  or to a Java map. Returns a map without an order in that case."
   [m]
-  (if (and (sorted? m) (map? m) (not-every? keyword? (take 1 (keys m))))
+  (cond
+    (map? m)
+    (if (and (sorted? m) (not-every? keyword? (take 1 (keys m))))
+      (into {} m)
+      m)
+
+    (and (instance? java.util.Map m) (not (associative? m)))
     (into {} m)
+
+    :else
     m))
 
 (defn assoc-in*
@@ -192,10 +200,57 @@
     :else
     #"(?:[^\s\"]|\"[^\"]*\")+"))
 
+(defn- spaced-pipe?
+  "Checks for a pipe with whitespace next to it. It's called for each tag, and a regex would
+  take much longer."
+  [^String s]
+  (loop [i (.indexOf s "|")]
+    (cond
+      (neg? i)
+      false
+
+      (or (and (pos? i)
+               (Character/isWhitespace (.charAt s (dec i))))
+          (and (< (inc i) (.length s))
+               (Character/isWhitespace (.charAt s (inc i)))))
+      true
+
+      :else
+      (recur (.indexOf s "|" (inc i))))))
+
+(defn join-filters
+  "Removes the whitespace around the pipes in the args of a tag. They are separated by
+  whitespace, so foo | upper would be three of them. A pipe in doublequotes isn't changed, or
+  one that doesn't have something on both sides. With filter? it also has to be true for the
+  name behind the pipe."
+  ([args]
+   (join-filters args (constantly true)))
+  ([args filter?]
+   (string/replace args #"\"[^\"]*\"|(?<=[^\s|])\s*\|\s*(?=[^\s|])(?=([^\s|:]*))"
+                   (fn [[match filter-name]]
+                     ;; text in doublequotes doesn't have one
+                     (if (and filter-name (filter? filter-name)) "|" match)))))
+
+(def ^:private tags-with-filters
+  #{"if" "elif" "ifequal" "ifunequal" "for" "with" "script" "style"})
+
+(defn- join-tag-filters
+  "The spaces around a pipe don't matter in tags that can have filters. In cycle and now a
+  pipe is text, and custom tags get their args the way they're written. For firstof it depends
+  on the filters, see selmer.tags/firstof-args."
+  [tag-type text]
+  (if (and (= :expr tag-type) (spaced-pipe? text))
+    (let [[_ tag-name args] (re-matches #"(?s)\s*([^\s\"]+)(.*)" text)]
+      (if (contains? tags-with-filters tag-name)
+        (str tag-name (join-filters args))
+        text))
+    text))
+
 (defn- tag-info [tag-type text]
   (let [[_ text] (trim-dashes text)
         content  (->> text
                       (check-tag-args)
+                      (join-tag-filters tag-type)
                       (re-seq (content-pattern tag-type text))
                       (remove empty?)
                       (map (fn [^String s] (.trim s))))]
@@ -456,16 +511,24 @@
   (alter-var-root #'*missing-value-formatter* (constantly missing-value-fn))
   (alter-var-root #'*filter-missing-values* (constantly filter-missing-values)))
 
-(defn- parse-long-value [^String s]
+(defn parse-index
+  "Returns the number for a string with only digits, or nil if it's anything else or if it's
+  too large for a Long."
+  [^String s]
   (when (re-matches #"\d+" s)
-    (Long/valueOf s)))
+    (try
+      (Long/valueOf s)
+      (catch NumberFormatException _ nil))))
 
 (defn fix-accessor
   "Turns strings into keywords and strings like \"0\" into Longs
-so it can access vectors as well as maps."
+so it can access vectors as well as maps. One like \"007\" stays a
+string, since it can be a key that's written like that too."
   [ks]
   (mapv (fn [^String s]
-          (or (parse-long-value s) (keyword s)))
+          (if-let [n (parse-index s)]
+            (if (and (.startsWith s "0") (> (.length s) 1)) s n)
+            (keyword s)))
         ks))
 
 (defn parse-accessor

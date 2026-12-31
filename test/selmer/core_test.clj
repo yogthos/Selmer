@@ -10,7 +10,8 @@
             [selmer.util :refer :all]
             [clojure.java.io :as io]
             [clojure.string :as string]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [clojure.walk :as walk])
   (:import java.util.Locale
            java.io.File
            (java.io StringReader ByteArrayInputStream)))
@@ -18,6 +19,12 @@
 (def path (str "test/templates" File/separator))
 
 (defn fix-line-sep [s] (clojure.string/replace s "\n" (System/lineSeparator)))
+
+(defn- java-map [& kvs]
+  (let [m (java.util.LinkedHashMap.)]
+    (doseq [[k v] (partition 2 kvs)]
+      (.put m k v))
+    m))
 
 (deftest dev-error-handling
   (is (= "No filter defined with the name 'woot'"
@@ -79,7 +86,8 @@
         "a" "{% if x %}a{% elif x != 5 %}b{% endif %}"
         "a" "{% if x %}a{% else %}{{x|nope}}{% endif %}"
         "a" "{% if any x y|nope %}a{% endif %}"
-        "4" "{% firstof x | y|nope %}"))
+        "4" "{% firstof x | y|nope %}"
+        "4" "{% firstof x y|nope %}"))
     (testing "a filter that's added after the first render"
       (let [template (parse parse-input (StringReader. "{{x|added-later}}"))]
         (is (thrown-with-msg? Exception #"No filter defined with the name 'added-later'"
@@ -421,6 +429,17 @@
           (render-file "templates/inheritance/include/precedence-parent.html"
                        {:x "callerX" :heading "H"}))))))
 
+(deftest include-with-similar-names
+  (are [expected args context-map]
+      (= expected (render-files {"main.txt" (str "{% include \"part.txt\" with " args " %}")
+                                 "part.txt" "{{a.b}} {{a_b}} {{a..b}}"}
+                                context-map))
+    "1 2 3" "a.b=1 a_b=2 a..b=3"            {}
+    "3 2 1" "a..b=1 a_b=2 a.b=3"            {}
+    "x y z" "a.b=x a_b=y a..b=z"            {:x "x" :y "y" :z "z"}
+    "X y "  "a.b=a.b|upper a_b=a.b"         {:a {:b "x"} :a_b "y"}
+    "c 2 3" "a.b=1 a_b=2 a..b=3"            {:a {:b "c"}}))
+
 (deftest nested-includes
   (testing "bindings made using built-in tag `with` should propagate down nested includes"
     (is
@@ -682,6 +701,13 @@
     (is (= "1" (render "{% with foo.0=1 %}{{foo.0}}{% endwith %}" {})))
     (is (= "16" (render "{% with foo.0=1 %}{{foo.0}}{{foo.1}}{% endwith %}" {:foo [5 6]})))
     (is (= "12" (render "{% with foo..bar=1 foo..bar/baz=2 %}{{foo..bar}}{{foo..bar/baz}}{% endwith %}" {}))))
+  (testing "a name with only a dot isn't an error"
+    (are [expected s] (= expected
+                         (render s {:foo 1 :xs [1 2]})
+                         (render s (sorted-map :foo 1 :xs [1 2])))
+      "1"  "{% with .=5 %}{{foo}}{% endwith %}"
+      "2"  "{% with .=5 foo=2 %}{{foo}}{% endwith %}"
+      "11" "{% for . in xs %}{{foo}}{% endfor %}"))
   (testing "no args"
     (is (= "foo" (render "{% with %}foo{% endwith %}" {})))))
 
@@ -768,6 +794,57 @@
         "{% for m in thing|sort-by:@sort-key %}{{m.name}}{% endfor %}"
         {:sort-key :name :thing [{:name "bar"} {:name "foo"} {:name "baz"}]}))))
 
+(deftest sort-by-names
+  (let [rows  (fn [f] (mapv (fn [[id n]] (assoc (f n) :id id)) [["a" 2] ["b" 3] ["c" 1]]))
+        order (fn [k xs]
+                [(render (str "{% for x in xs|sort-by:" k " %}{{x.id}}{% endfor %}") {:xs xs})
+                 (render (str "{% for x in xs|sort-by-reversed:" k " %}{{x.id}}{% endfor %}") {:xs xs})
+                 (render "{% for x in xs|sort-by:@k %}{{x.id}}{% endfor %}" {:xs xs :k k})])]
+    (are [k f] (= ["cab" "bac" "cab"] (order k (rows f)))
+      "n"        (fn [n] {:n n})
+      "n"        (fn [n] {"n" n})
+      "p.q/n"    (fn [n] {:p.q/n n})
+      "p..q/n"   (fn [n] {:p.q/n n})
+      "p..q/n"   (fn [n] {"p.q/n" n})
+      "m.n"      (fn [n] {:m {:n n}})
+      "m.n"      (fn [n] {"m" {"n" n}})
+      "m.n"      (fn [n] {:m (java-map "n" n)})
+      "m.n"      (fn [n] {:m.n n :m {:n 0}})
+      "m.p..q/n" (fn [n] {:m {:p.q/n n}})
+      "xs.1"     (fn [n] {:xs (list 0 n)})
+      "2024"     (fn [n] {"2024" n}))
+    (testing "a key from the context map"
+      (are [k f] (= "cab" (render "{% for x in xs|sort-by:@k %}{{x.id}}{% endfor %}" {:xs (rows f) :k k}))
+        :n     (fn [n] {:n n})
+        :n     (fn [n] {"n" n})
+        'n     (fn [n] {:n n})
+        :p.q/n (fn [n] {:p.q/n n})
+        2024   (fn [n] {2024 n})))
+    (testing "the order is kept if there's nothing to sort by"
+      (are [k] (= "abc" (render "{% for x in xs|sort-by:@k %}{{x.id}}{% endfor %}" {:xs (rows (fn [n] {:n n})) :k k}))
+        "zz"
+        "n.zz"
+        "z.z"
+        "."
+        7
+        nil)))
+  (testing "a list of lists"
+    (are [expected s] (= expected (render s {:xs [["a" 2] '("b" 3) ["c" 1]]}))
+      "cab" "{% for x in xs|sort-by:1 %}{{x.0}}{% endfor %}"
+      "bac" "{% for x in xs|sort-by-reversed:1 %}{{x.0}}{% endfor %}"
+      "bac" "{% for x in xs|sort-by-reversed:0|sort-by-reversed:1 %}{{x.0}}{% endfor %}"))
+  (testing "a map"
+    (is (= "c1 a2 b3 " (render "{% for k,v in m|sort-by:1 %}{{k|name}}{{v}} {% endfor %}" {:m {:a 2 :b 3 :c 1}}))))
+  (testing "items with the same value keep their order"
+    (is (= "bdac" (render "{% for x in xs|sort-by:n %}{{x.id}}{% endfor %}"
+                          {:xs [{:id "a" :n 2} {:id "b" :n 1} {:id "c" :n 2} {:id "d" :n 1}]}))))
+  (testing "missing values are first"
+    (is (= "bca" (render "{% for x in xs|sort-by:n %}{{x.id}}{% endfor %}"
+                         {:xs [{:id "a" :n 2} {:id "b"} {:id "c" :n 1}]}))))
+  (testing "it's still a list"
+    (is (= "({:n 1} {:n 2})" (render "{{xs|sort-by:n|safe}}" {:xs [{:n 2} {:n 1}]})))
+    (is (= "()" (render "{{xs|sort-by:n}}" {:xs []})))))
+
 (deftest for-args-test
   (add-filter! :split-on (fn [s separator]
                            (clojure.string/split s (if (= "," separator) #"," #"\|"))))
@@ -807,6 +884,93 @@
       "[:safe][:draft]" [:safe :draft]
       "[:safe][draft]"  [:safe "draft"]
       "[:safe][[1 2]]"  [:safe [1 2]])))
+
+(deftest filters-with-spaces-around-the-pipe
+  (testing "for"
+    (are [items] (= "123" (render (str "{% for x in " items " %}{{x}}{% endfor %}") {:xs [3 1 2]}))
+      "xs | sort"
+      "xs| sort"
+      "xs |sort"
+      "xs  |\n  sort"
+      "xs | sort | take:3"
+      "ys | default:@xs | sort"))
+  (testing "with"
+    (is (= "AB ab" (render "{% with a=x | upper b=x | lower %}{{a}} {{b}}{% endwith %}" {:x "Ab"}))))
+  (testing "include and embed"
+    (are [tag] (= "AB ab" (render-files {"main.txt" tag "part.txt" "{{a}} {{b}}"} {:x "Ab"}))
+      "{% include \"part.txt\" with a=x | upper b=x | lower %}"
+      "{% embed \"part.txt\" with a=x | upper b=x | lower %}{% endembed %}"))
+  (testing "script and style"
+    (are [expected template] (string/includes? (render template {:url "/a" :xs [1]}) expected)
+      "src=\"/A\""        "{% script url | upper %}"
+      "href=\"/A\""       "{% style url | upper %}"
+      "async src=\"/A\""  "{% script url | upper async=xs | not-empty %}"))
+  (testing "if"
+    (are [expected condition] (= expected (render (str "{% if " condition " %}yes{% else %}no{% endif %}")
+                                                  {:x "Ab" :xs [1] :none []}))
+      "no"  "any xs | empty?"
+      "no"  "any y xs | empty?"
+      "yes" "any y none | empty?"
+      "yes" "not any xs | empty?"
+      "yes" "all y | default:x"
+      "yes" "none | empty?"
+      "yes" "not xs | empty?"
+      "yes" "x | upper = \"AB\""
+      "yes" "\"AB\" = x | upper"
+      "yes" "xs | count < x | length")
+    (is (= "c" (render "{% if y %}a{% elif any xs | empty? %}b{% else %}c{% endif %}" {:xs [1]}))))
+  (testing "ifequal and ifunequal"
+    (are [template] (= "yes" (render template {:x "Ab"}))
+      "{% ifequal x | upper \"AB\" %}yes{% endifequal %}"
+      "{% ifunequal x | upper x %}yes{% endifunequal %}"))
+  (testing "firstof"
+    (are [expected template] (= expected (render template {:x "Ab"}))
+      "AB" "{% firstof x | upper %}"
+      "AB" "{% firstof y | lower x | upper %}"
+      "ab" "{% firstof \"AB\" | lower x %}"
+      "AB" "{% firstof x | upper y|nope %}")
+    (testing "it's only a filter if there's one with that name"
+      (is (= "Ab" (render "{% firstof x | nope|upper %}" {:x "Ab"})))
+      (is (thrown? Exception (render "{% firstof y | nope|upper %}" {:x "Ab"})))
+      (is (= #{:x} (known-variables "{% firstof x | upper %}"))))
+    (testing "a filter that's added after the template is parsed"
+      (let [template (parse parse-input (StringReader. "{% firstof x | added-later %}"))]
+        (add-filter! :added-later #(str % "!"))
+        (try
+          (is (= "a!" (render-template template {:x "a"})))
+          (finally
+            (remove-filter! :added-later))))))
+  (testing "text in doublequotes stays the same"
+    (are [expected template] (= expected (render template {}))
+      "a | b"   "{% with a=x | default:\"a | b\" %}{{a}}{% endwith %}"
+      "a | b c" "{% with a=\"a | b\" b=\"c\" %}{{a}} {{b}}{% endwith %}"))
+  (testing "a filter that doesn't exist"
+    (are [template] (thrown-with-msg? Exception #"nope" (render template {:xs [1] :x 1}))
+      "{% for x in xs | nope %}{{x}}{% endfor %}"
+      "{% with a=x | nope %}{{a}}{% endwith %}"
+      "{% if any x | nope %}a{% endif %}"))
+  (testing "it's still an error if there's nothing on one side of the pipe"
+    (are [template] (thrown? Exception (render template {:x 1}))
+      "{% with a=x | %}{{a}}{% endwith %}"
+      "{% firstof y | %}"
+      "{% firstof | upper %}"
+      "{% firstof y || upper %}"
+      "{% if x | %}a{% endif %}"
+      "{% if | upper %}a{% endif %}"
+      "{% if x || upper %}a{% endif %}"
+      "{% ifequal x | %}a{% endifequal %}"))
+  (testing "the variables of a template"
+    (is (= #{:xs :ys :x :z}
+           (known-variables "{% for i in xs | default:@ys %}{{i}}{% endfor %}{% with a=x | default:@z %}{{a}}{% endwith %}")))
+    (is (= #{:xs :x :y}
+           (known-variables "{% if any xs | empty? %}{% firstof x | default:@y %}{% endif %}"))))
+  (testing "a pipe is text in cycle and now"
+    (is (= "a|b" (render "{% for x in xs %}{% cycle a | b %}{% endfor %}" {:xs [1 2 3]})))
+    (is (re-matches #"\d{4} \| \d{4}" (render "{% now yyyy | yyyy %}" {}))))
+  (testing "a custom tag gets its args the way they are written"
+    (add-tag! :show-args (fn [args _] (string/join "," args)))
+    (is (= "a,|,b" (render "{% show-args a | b %}" {})))
+    (remove-tag! :show-args)))
 
 (deftest for-missing-list-test
   (testing "the default is used, with or without an empty tag"
@@ -904,6 +1068,50 @@
     (= (fix-line-sep "<html>\n<body>\n<ul>\n\n\t<li>\n\t\n\ttest\n\t\n\t</li>\n\n\t<li>\n\t\n\ttest1\n\t\n\t</li>\n \n</ul>\n</body>\n</html>")
        (render-template (parse parse-input (str path "nested-for.html"))
                         {:name "Bob" :users [[{:name "test"}] [{:name "test1"}]]}))))
+
+(defn- with-string-keys
+  "The same data with a string for each keyword."
+  [data]
+  (walk/postwalk #(if (keyword? %) (subs (str %) 1) %) data))
+
+;; https://github.com/yogthos/Selmer/issues/121
+(deftest nested-for-with-dots-in-names
+  (let [data {:my.app/res [{:x.y/a "A1" :x.c [{:p.q/aa "AA1" :n.n 2} {:p.q/aa "AA2" :n.n 1}]}
+                           {:x.y/a "A2" :x.c []}
+                           {:x.y/a "A3"}]}]
+    (are [expected s] (= expected (render s data) (render s (with-string-keys data)))
+      "A1(AA1)(AA2)A2A3"
+      "{% for i in my..app/res %}{{i.x..y/a}}{% for j in i.x..c %}({{j.p..q/aa}}){% endfor %}{% endfor %}"
+
+      "A1(AA1)(AA2)A2(none)A3(none)"
+      "{% for i in my..app/res %}{{i.x..y/a}}{% for j in i.x..c %}({{j.p..q/aa}}){% empty %}(none){% endfor %}{% endfor %}"
+
+      "A1(AA2)A2A3"
+      "{% for i in my..app/res %}{{i.x..y/a}}{% for j in i.x..c|drop:1 %}({{j.p..q/aa}}){% endfor %}{% endfor %}"
+
+      "(AA1)(AA2)"
+      "{% for i in my..app/res %}{% with cs=i.x..c %}{% for j in cs %}({{j.p..q/aa}}){% endfor %}{% endwith %}{% endfor %}"
+
+      "AA1"
+      "{% for i in my..app/res %}{% for j in i.x..c %}{% if j.n..n > 1 %}{{j.p..q/aa}}{% endif %}{% endfor %}{% endfor %}"
+
+      "(-AA1)(AA1-AA2)"
+      "{% for i in my..app/res %}{% for j in i.x..c %}({{forloop.previous.j.p..q/aa}}-{{j.p..q/aa}}){% endfor %}{% endfor %}"
+
+      "(A1 AA1)(A1 AA2)"
+      "{% for a..b in my..app/res %}{% for c..d/e in a..b.x..c %}({{a..b.x..y/a}} {{c..d/e.p..q/aa}}){% endfor %}{% endfor %}"))
+  (testing "three levels"
+    (is (= "123,124,"
+           (render "{% for i in xs %}{% for j in i.a..b %}{% for k in j.c..d %}{{i.n..n}}{{j.n..n}}{{k}},{% endfor %}{% endfor %}{% endfor %}"
+                   {:xs [{:n.n 1 :a.b [{:n.n 2 :c.d [3 4]}]}]}))))
+  (testing "in a file, along with an include"
+    (is (= "A1(AA1)(AA2)"
+           (render-files {"main.txt" "{% for i in res %}{{i.x..y/a}}{% for j in i.x..c %}{% include \"cell.txt\" with v..w=j.p..q/aa %}{% endfor %}{% endfor %}"
+                          "cell.txt" "({{v..w}})"}
+                         {:res [{:x.y/a "A1" :x.c [{:p.q/aa "AA1"} {:p.q/aa "AA2"}]}]}))))
+  (testing "known variables"
+    (is (= #{[:my.app/res] [:x.y :z]}
+           (known-variable-paths "{% for i in my..app/res %}{% for j in i.x..c %}{{j.p..q/aa}}{{x..y.z}}{% endfor %}{% endfor %}")))))
 
 (deftest test-map-lookup
   (is (= (render "{{foo}}" {:foo {:bar 42}})
@@ -1967,7 +2175,12 @@
       {:foo nil}
       {"foo" nil}
       {"foo" {"baz" nil}}
-      {"foo" (sorted-map "baz" nil)})))
+      {"foo" (sorted-map "baz" nil)}))
+  (testing "only dots is a literal too"
+    (are [arg] (= arg (render (str "{{name|default:" arg "}}") {}))
+      "@."
+      "@.."
+      "@...")))
 
 (deftest sorted-map-lookup
   (testing "the keys are compared, so a keyword can't be looked up in a map with strings"
@@ -2033,6 +2246,120 @@
         "(nil 2)"   "{% with m.a=nope %}{% string-keys m/a m/b %}{% endwith %}")
       (finally (remove-tag! :string-keys)))))
 
+(deftest numbers-in-names
+  (testing "an index works for any list, not only for vectors"
+    (doseq [->list [vec
+                    #(apply list %)
+                    #(map identity %)
+                    #(java.util.ArrayList. ^java.util.Collection %)
+                    #(java.util.LinkedList. ^java.util.Collection %)
+                    #(into-array Object %)]]
+      (are [expected s] (= expected (render s {:xs (->list [1 (->list [2 3]) {:a 4} nil])}))
+        "1"     "{{xs.0}}"
+        "2"     "{{xs.01.00}}"
+        "2"     "{{xs.1.0}}"
+        "4"     "{{xs.2.a}}"
+        "23"    "{% for x in xs.1 %}{{x}}{% endfor %}"
+        "yes"   "{% if xs.0 = 1 %}yes{% endif %}"
+        "3"     "{% sum xs.0 xs.1.0 %}"
+        "1"     "{{y|default:@xs.0}}"
+        ""      "{{y|default:@xs.3}}"
+        "@xs.4" "{{y|default:@xs.4}}"
+        ""      "{{xs.4}}"
+        ""      "{{xs.99999999999}}")))
+  (testing "a key can be a keyword or a string, the same as for other names"
+    (are [expected s m] (= expected (render s {:m m}))
+      "a"    "{{m.1}}"                    {1 "a"}
+      "a"    "{{m.1}}"                    {:1 "a"}
+      "a"    "{{m.1}}"                    {"1" "a"}
+      "a"    "{{m.1}}"                    (sorted-map "1" "a")
+      "a"    "{{m.1}}"                    (java-map "1" "a")
+      "a"    "{{m.1}}"                    (java-map 1 "a")
+      "a"    "{{m.1}}"                    (java-map (int 1) "a")
+      "a"    "{{m.1}}"                    (java.util.TreeMap. ^java.util.Map (java-map (int 1) "a"))
+      "a"    "{{m.2024.06.x}}"            {:2024 {:06 {:x "a"}}}
+      "a"    "{{m.2024.06.x}}"            {"2024" {"06" {"x" "a"}}}
+      "a"    "{{m.99999999999999999999}}" {"99999999999999999999" "a"}
+      "a"    "{{m.007.x}}"                {"007" {"x" "a"} 7 {:x "b"}}
+      "b"    "{{m.007.x}}"                {7 {:x "b"}}
+      "a"    "{{m.1}}"                    {1 "a" :1 "b" "1" "c"}
+      "b"    "{{m.1}}"                    {:1 "b" "1" "c"}
+      ""     "{{y|default:@m.1}}"         {"1" nil}
+      "@m.1" "{{y|default:@m.1}}"         {"2" nil}))
+  (testing "with only sets one of the values"
+    (doseq [m [{5 2 6 3} {:5 2 :6 3} {"5" 2 "6" 3}
+               (sorted-map 5 2 6 3) (sorted-map :5 2 :6 3) (sorted-map "5" 2 "6" 3)]]
+      (is (= "1 3" (render "{% with m.5=1 %}{{m.5}} {{m.6}}{% endwith %}" {:m m}))))
+    (doseq [xs [[1 2] '(1 2) (map inc [0 1]) (java.util.ArrayList. [1 2]) (int-array [1 2])]]
+      (is (= "5 2" (render "{% with xs.0=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs})))
+      (is (= "1 5" (render "{% with xs.01=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs}))))
+    (is (= "5 2" (render "{% with m.01=5 %}{{m.01}} {{m.02}}{% endwith %}" {:m {"01" 1 "02" 2}})))
+    (testing "and 01 is the same as 1 if there's no key like that"
+      (are [expected m] (= expected (render "{% with m.01=5 %}{{m.01}} {{m.1}}{% endwith %}" {:m m}))
+        "5 5" nil
+        "5 5" {1 2}
+        "5 5" {:1 2}
+        "5 5" (sorted-map "1" 2)
+        "5 2" {1 2 "01" 3}
+        "5 2" {1 2 :01 3}
+        "5 2" (sorted-map :1 2 :01 3)))
+    (testing "and there's only one value for the key"
+      (is (= "[5 1]" (render "{% with m.5=\"1\" %}{% for k,v in m %}[{{k}} {{v}}]{% endfor %}{% endwith %}" {:m {5 2}})))
+      (add-tag! :values (fn [_ context-map] (pr-str (distinct (vals (:m context-map))))))
+      (try
+        (are [m] (= "(\"1\")" (render "{% with m.5=\"1\" %}{% values %}{% endwith %}" {:m m}))
+          {5 2}
+          {:5 2}
+          {"5" 2})
+        (are [m] (= "(\"1\")" (render "{% with m.05=\"1\" %}{% values %}{% endwith %}" {:m m}))
+          {5 2}
+          {:5 2}
+          {:05 2}
+          {"05" 2})
+        (finally (remove-tag! :values)))))
+  (testing "a sorted map stays in order, unless the key can't be compared with the others"
+    (let [numbers (range 1 13)]
+      (are [expected m] (= expected (render "{% with m.3=0 %}{% for k,v in m %}{{k}} {% endfor %}{% endwith %}" {:m m}))
+        "1 2 3 4 5 6 7 8 9 10 11 12 " (into (sorted-map) (zipmap numbers numbers))
+        "12 11 10 9 8 7 6 5 4 3 2 1 " (into (sorted-map-by >) (zipmap numbers numbers)))
+      (is (= "0 12" (render "{% with m.a=0 %}{{m.a}} {{m.12}}{% endwith %}" {:m (into (sorted-map) (zipmap numbers numbers))}))))))
+
+(deftest java-maps
+  (testing "a loop over a map"
+    (are [expected s] (= expected (render s {:m (java-map "b" 2 "c" 3 "a" 1)}))
+      "b2 c3 a1 " "{% for k,v in m %}{{k}}{{v}} {% endfor %}"
+      "b2 c3 a1 " "{% for e in m %}{{e.0}}{{e.1}} {% endfor %}"
+      "b2 c3 a1 " "{% for k,v,z in m %}{{k}}{{v}}{{z}} {% endfor %}"
+      "a1 b2 c3 " "{% for k,v in m|sort %}{{k}}{{v}} {% endfor %}"
+      "c3 b2 a1 " "{% for k,v in m|sort-reversed %}{{k}}{{v}} {% endfor %}"
+      "a1 b2 c3 " "{% for k,v in m|sort-by:0 %}{{k}}{{v}} {% endfor %}"
+      "c3 b2 "    "{% for k,v in m|sort-by-reversed:1|take:2 %}{{k}}{{v}} {% endfor %}"
+      "b c "      "{% for k,v in m %}{% if forloop.previous %}{{forloop.previous.k}} {% endif %}{% endfor %}"
+      "b2"        "{% with e=m|first %}{{e.0}}{{e.1}}{{e.2}}{% endwith %}"
+      "a1"        "{{m|last|get:0}}{{m|last|get:1}}"))
+  (testing "with sets a value in a map"
+    (let [m (java-map "x" 1 "y" (java-map "z" 2))]
+      (are [expected s] (= expected (render s {:m m}))
+        "5 2" "{% with m.x=5 %}{{m.x}} {{m.y.z}}{% endwith %}"
+        "1 5" "{% with m.y.z=5 %}{{m.x}} {{m.y.z}}{% endwith %}"
+        "1 5" "{% with m.w=5 %}{{m.x}} {{m.w}}{% endwith %}")
+      (is (= (java-map "x" 1 "y" (java-map "z" 2)) m) "but not in the original"))
+    (testing "and it's still the same key that's used for a number"
+      (is (= "a a" (render "{{m.0}} {% with m.x=1 %}{{m.0}}{% endwith %}" {:m (java-map "0" "c" :0 "b" (int 0) "a")})))))
+  (testing "the context map"
+    (are [expected s] (= expected
+                         (render s (java-map "a" 1 "xs" [1 2] "s" "<b>"))
+                         (render s (java-map :a 1 :xs [1 2] :s "<b>")))
+      "1"     "{{a}}"
+      "11 21" "{% for x in xs %}{{x}}{{a}}{% if not forloop.last %} {% endif %}{% endfor %}"
+      "1 1"   "{% with b=a %}{{a}} {{b}}{% endwith %}"
+      "5"     "{% with a=5 %}{{a}}{% endwith %}"
+      "<b>"   "{% safe %}{{s}}{% endsafe %}"
+      "1"     "{{y|default:@a}}")
+    (is (= "1 2" (render-files {"main.txt" "{% include \"part.txt\" with b=2 %}"
+                                "part.txt" "{{a}} {{b}}"}
+                               (java-map "a" 1))))))
+
 (deftest filter-numbers-from-the-context-map
   (are [expected s] (= expected
                        (render s {:n 2 :xs [1 2] :name "Sean" :width 6 :digits 123})
@@ -2049,6 +2376,18 @@
     "163"    "{{digits|replace:2:@width}}"
     "yes"    "{% if xs|length-is:@n %}yes{% endif %}"))
 
+(deftest filters-with-lazy-lists
+  (testing "only the items that are needed are realized"
+    (are [expected s] (= expected (render s {:xs (concat [3 1 2] (lazy-seq (throw (Exception. "not needed"))))}))
+      "[3 1]" "{{xs|take:2}}"
+      "3-1"   "{{xs|take:2|join:-}}"
+      "31"    "{% for x in xs|take:2 %}{{x}}{% endfor %}"
+      "3"     "{{xs|first}}"))
+  (testing "the error for the wrong type has the value"
+    (are [msg s] (thrown-with-msg? Exception msg (render s {:x 5 :y "abc"}))
+      #"Expected '5' to be a collection of some sort" "{{x|first}}"
+      #"Expected 'abc' to be a number"                "{{y|double-format}}")))
+
 (deftest filter-get-tests
   (is (= "bar"
          (render "{{data|get:\"foo\"}}" {:data {"foo" "bar" "baz" "quux"}})))
@@ -2063,6 +2402,49 @@
   (let [data {:x {"a" 1 "b" 2} :ys ["a" "b"]}]
     (is (= "12"
            (render "{% for y in ys %}{{x|get:@y}}{% endfor %}" data)))))
+
+(deftest get-with-any-key
+  (are [expected s] (= expected (render s {:k   {:a 1 :p.q/n 2 :nothing nil}
+                                          :s   {"a" 1 "p.q/n" 2 "nothing" nil}
+                                          :h   (java.util.HashMap. {"a" 1 "p.q/n" 2 "nothing" nil})
+                                          :t   (sorted-map :a 1 :p.q/n 2 :nothing nil)
+                                          :col :a :col-name "a"}))
+    "1111" "{{k|get:a}}{{s|get:a}}{{h|get:a}}{{t|get:a}}"
+    "1111" "{{k|get:@col}}{{s|get:@col}}{{h|get:@col}}{{t|get:@col}}"
+    "1111" "{{k|get:@col-name}}{{s|get:@col-name}}{{h|get:@col-name}}{{t|get:@col-name}}"
+    "2222" "{{k|get:p.q/n}}{{s|get:p.q/n}}{{h|get:p.q/n}}{{t|get:p.q/n}}"
+    "1111" "{{k|get:a:x}}{{s|get:a:x}}{{h|get:a:x}}{{t|get:a:x}}"
+    "xxxx" "{{k|get:zz:x}}{{s|get:zz:x}}{{h|get:zz:x}}{{t|get:zz:x}}"
+    ""     "{{k|get:zz}}{{s|get:zz}}{{h|get:zz}}{{t|get:zz}}"
+    ;; nil is a value too
+    ""     "{{k|get:nothing:x}}{{s|get:nothing:x}}{{h|get:nothing:x}}{{t|get:nothing:x}}")
+  (testing "an index"
+    (are [xs] (= "b b b x" (render "{{xs|get:1}} {{xs|get:@i}} {{xs|get:1:x}} {{xs|get:5:x}}" {:xs xs :i 1}))
+      ["a" "b"]
+      '("a" "b")
+      (map str "ab")
+      "ab"
+      (java.util.ArrayList. ["a" "b"]))
+    (are [xs i] (= "x" (render "{{xs|get:@i:x}}" {:xs xs :i i}))
+      '("a" "b") -1
+      '("a" "b") -99999999999
+      ["a" "b"]  -1
+      {1 "a"}    -1))
+  (testing "a number in a map"
+    (are [m] (= "a a x" (render "{{m|get:1}} {{m|get:@i}} {{m|get:2:x}}" {:m m :i 1}))
+      {1 "a"}
+      (java-map (int 1) "a")
+      {:1 "a"}
+      {"1" "a"}))
+  (testing "the key as it is comes first"
+    (is (= "s k" (render "{{m|get:a}} {{m|get:@k}}" {:m {"a" "s" :a "k"} :k :a})))
+    (is (= "1" (render "{{m|get:a:@default}}" {:m {"a" 1 :a 2} :default 1})) "even if it's the same as the default"))
+  (testing "a table"
+    (is (= "1,2;3,;"
+           (render "{% for row in rows %}{{row|get:@cols.0}},{{row|get:@cols.1}};{% endfor %}"
+                   {:cols ["a" "b"] :rows [{:a 1 :b 2} {:a 3}]})
+           (render "{% for row in rows %}{{row|get:@cols.0}},{{row|get:@cols.1}};{% endfor %}"
+                   {:cols [:a :b] :rows [{"a" 1 "b" 2} {"a" 3}]})))))
 
 (deftest custom-resource-path-setting
   (is (nil? *custom-resource-path*))
@@ -2666,6 +3048,14 @@
     (is (= "8" (<< "{{5|add:3}}")))
     (is (= "2" (as-> 1 $ (inc $) (<< "{{$}}"))))
     (is (= "" (<< "{{0.x}}"))))
+  (testing "names of classes"
+    (are [expected s] (= expected (<< s))
+      ""  "{{String}}"
+      ""  "{{String.foo}}"
+      ""  "{{java..lang..String}}"
+      ""  "{{there..is..no..such..Class}}"
+      "x" "{{String|default:x}}")
+    (is (= "foo" (let [String "foo"] (<< "{{String}}")))))
 
   (testing "other templates"
     (is (= (render "{% include \"templates/snippet.html\" %}" {:url "a" :gridid "b"})

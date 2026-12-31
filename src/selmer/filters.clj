@@ -4,6 +4,7 @@ The first argument to the fn is always the value obtained from the context
 map. The rest of the arguments are optional and are always strings."
   (:require
     [clojure.string :as s]
+    [selmer.accessor :refer [entry->vector get-accessor java-map?]]
     [selmer.util :as u])
   (:import
     java.util.Locale
@@ -108,23 +109,44 @@ map. The rest of the arguments are optional and are always strings."
 (defn throw-when-expecting-seqable
   "Throws an exception with the given msg when (seq x) will fail (excluding nil)"
   [x & [msg]]
-  (let [is-seqable  (and (not (nil? x))
-                         (or (seq? x)
-                             (instance? clojure.lang.Seqable x)
-                             (string? x)
-                             (instance? Iterable x)
-                             (-> ^Object x .getClass .isArray)
-                             (instance? java.util.Map x)))
-        ^String msg (if msg msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a collection of some sort."))]
-    (when-not is-seqable
-      (throw (ex-info msg {:arg x})))))
+  (when-not (and (not (nil? x))
+                 (or (seq? x)
+                     (instance? clojure.lang.Seqable x)
+                     (string? x)
+                     (instance? Iterable x)
+                     (-> ^Object x .getClass .isArray)
+                     (instance? java.util.Map x)))
+    ;; only make the text here, a list can be very long and a lazy one can even be endless
+    (throw (ex-info (or msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a collection of some sort."))
+                    {:arg x}))))
 
 ;;; Similar to the above only with numbers
 (defn throw-when-expecting-number
   [x & [msg]]
-  (let [^String msg (if msg msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a number."))]
-    (when-not (number? x)
-      (throw (ex-info msg {:arg x})))))
+  (when-not (number? x)
+    (throw (ex-info (or msg (str "Expected '" (if (nil? x) "nil" (str x)) "' to be a number."))
+                    {:arg x}))))
+
+(defn- sortable
+  "The entries of a Java map can't be compared."
+  [coll]
+  (if (java-map? coll)
+    (map entry->vector coll)
+    coll))
+
+(defn- sort-key
+  "Returns a function that gets the value to sort an item by. The name can be written like in
+  a tag, but the dots in a key don't have to be escaped."
+  [k]
+  (let [path (when (string? k) (not-empty (u/parse-accessor k)))
+        k    (or (keyword k) k)]
+    (if (or (nil? path) (= [k] path))
+      #(get-accessor % k)
+      (fn [item]
+        (let [v (get-accessor item k)]
+          (if (nil? v)
+            (reduce get-accessor item path)
+            v))))))
 
 (defn- adds-html
   "Marks a filter that adds HTML to its input. The value and the arguments are
@@ -485,23 +507,23 @@ map. The rest of the arguments are optional and are always strings."
             :sort
             (fn [coll]
               (throw-when-expecting-seqable coll)
-              (sort coll))
+              (sort (sortable coll)))
 
-            ;;; Sort by a keyword
+            ;;; Sort by the value for a name like foo or foo.bar
             :sort-by
             (fn [coll k]
               (throw-when-expecting-seqable coll)
-              (sort-by (keyword k) coll))
+              (sort-by (sort-key k) coll))
 
             :sort-by-reversed
             (fn [coll k]
               (throw-when-expecting-seqable coll)
-              (sort-by (keyword k) (comp - compare) coll))
+              (sort-by (sort-key k) (comp - compare) coll))
 
             :sort-reversed
             (fn [coll]
               (throw-when-expecting-seqable coll)
-              (sort (comp - compare) coll))
+              (sort (comp - compare) (sortable coll)))
 
             :between?
             (fn [val x y]
@@ -575,8 +597,9 @@ map. The rest of the arguments are optional and are always strings."
             :name
             name
 
+            ;;; Same as get, but a key can be a keyword or a string like in a tag
             :get
-            get}))
+            get-accessor}))
 
 
 (defn get-filter

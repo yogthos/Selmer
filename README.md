@@ -250,6 +250,8 @@ Note that if you're using namespaced keys, such as `:foo.bar/baz`, then you will
 (parser/render "{{foo..bar/baz}}" {:foo.bar/baz "hello"})
 ```
 
+It's the same everywhere a variable can be used, for example in a tag, in the name of a loop variable, or in an argument like `@foo..bar/baz`.
+
 ## Error Handling
 
 Selmer will attempt to validate your templates by default, if you wish to disable validation for any reason it can be done by
@@ -305,6 +307,10 @@ string keys are ok, but heavily nested context maps with all string key lookups 
 
 `(render "{{foo.bar.baz}}" {:foo {:bar {"baz" "hi"}}})`
 
+A number is the index of an item in a list, or a key like `2024`, `:2024` or `"2024"` in a map:
+
+`(render "{{years.1}}: {{totals.2024}}" {:years (list 2023 2024) :totals {"2024" 5}})` => `"2024: 5"`
+
 Tags are used to add various functionality to the template such as looping and conditions.
 For example, if we wanted to create a list from a collection of items we could use the `for` tag
 as follows:
@@ -325,6 +331,12 @@ name of the variable. The filters are separated using the `|` character.
 
 For example, if we wanted to convert the variable to upper case we could write `{{user-name|upper}}`. When
 rendered with `{:user-name "Yogthos"}` it would produce `YOGTHOS` as its output.
+
+There can be spaces around the `|`, and it works the same way in tags like `for`, `with` and `if`:
+
+`(render "{% for x in xs | sort %}{{ x }}{% endfor %}" {:xs [3 1 2]})` => `"123"`
+
+A custom tag gets its arguments the way they are written, so `foo | upper` is three of them there.
 
 Some filters can take parameters. `{{domain|hash:"md5"}}` rendered with `{:domain "example.org"}` would produce
 `1bdf72e04d6b50c82a48c7e4dd38cc69`. If a parameter begins with `@` it will be looked up in the context map and,
@@ -533,6 +545,14 @@ Similar to drop:
 #### get
 `(render "{{my-map|get:@key}}" {:my-map {:a 1 :b 2} :key :b})` => `2`
 
+The key can be a keyword or a string in the map, or the index of an item in a list:
+
+`(render "{{my-map|get:b}} {{my-list|get:0}}" {:my-map {:a 1 :b 2} :my-list ["x" "y"]})` => `"2 x"`
+
+An optional second parameter is used if the key isn't there:
+
+`(render "{{my-map|get:c:none}}" {:my-map {:a 1 :b 2}})` => `"none"`
+
 #### get-digit
 `(render "{{tis-a-number|get-digit:1}}" {:tis-a-number 12.34567})` => `7`
 
@@ -676,6 +696,12 @@ By default Selmer will HTML escape all variables, The `safe` filter exempts the 
 
 #### sort-by
 `(render "{{ value|sort-by:name }}" {:value [{:name "John"} {:name "Jane"}]})` => `"({:name &quot;Jane&quot;} {:name &quot;John&quot;})"`
+
+The name can be written like the name of a variable, so it can also be the name of a nested value or an index:
+
+`(render "{% for p in people|sort-by:address.city %}{{p.name}} {% endfor %}" {:people [{:name "John" :address {:city "Oslo"}} {:name "Jane" :address {:city "Bergen"}}]})` => `"Jane John "`
+
+`(render "{% for k,v in totals|sort-by:1 %}{{k}}={{v}} {% endfor %}" {:totals {"a" 3 "b" 1 "c" 2}})` => `"b=1 c=2 a=3 "`
 
 #### sort-reversed
 same as sort, but in reverse order
@@ -1019,6 +1045,10 @@ Render the body one time for each element in the list. Each render will introduc
 you can iterate over nested data structures, eg:
 
 `{% for item in items %} <tr><td>{{item.name}}</td><td>{{item.age}}</td></tr> {% endfor %}`
+
+a list inside of an item can have its own loop, and the dots in namespaced keys have to be escaped here too:
+
+`(render "{% for order in orders %}{{order.my..app/id}}:{% for line in order.my..app/lines %} {{line.name}}{% endfor %}{% endfor %}" {:orders [{:my.app/id 7 :my.app/lines [{:name "tea"} {:name "milk"}]}]})` => `"7: tea milk"`
 
 array elements can be destructured in for loops:
 
