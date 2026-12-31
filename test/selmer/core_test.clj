@@ -86,7 +86,7 @@
         "a" "{% if x %}a{% elif x != 5 %}b{% endif %}"
         "a" "{% if x %}a{% else %}{{x|nope}}{% endif %}"
         "a" "{% if any x y|nope %}a{% endif %}"
-        "4" "{% firstof x | y|nope %}"))
+        "4" "{% firstof x y|nope %}"))
     (testing "a filter that's added after the first render"
       (let [template (parse parse-input (StringReader. "{{x|added-later}}"))]
         (is (thrown-with-msg? Exception #"No filter defined with the name 'added-later'"
@@ -896,6 +896,11 @@
       "src=\"/A\""        "{% script url | upper %}"
       "href=\"/A\""       "{% style url | upper %}"
       "async src=\"/A\""  "{% script url | upper async=xs | not-empty %}"))
+  (testing "firstof"
+    (are [expected template] (= expected (render template {:x "Ab"}))
+      "AB" "{% firstof x | upper %}"
+      "AB" "{% firstof y | lower x | upper %}"
+      "ab" "{% firstof \"AB\" | lower x %}"))
   (testing "text in doublequotes stays the same"
     (are [expected template] (= expected (render template {}))
       "a | b"   "{% with a=x | default:\"a | b\" %}{{a}}{% endwith %}"
@@ -903,7 +908,14 @@
   (testing "a filter that doesn't exist"
     (are [template] (thrown-with-msg? Exception #"nope" (render template {:xs [1] :x 1}))
       "{% for x in xs | nope %}{{x}}{% endfor %}"
-      "{% with a=x | nope %}{{a}}{% endwith %}"))
+      "{% with a=x | nope %}{{a}}{% endwith %}"
+      "{% firstof x | nope|upper %}"))
+  (testing "it's still an error if there's nothing on one side of the pipe"
+    (are [template] (thrown? Exception (render template {:x 1}))
+      "{% with a=x | %}{{a}}{% endwith %}"
+      "{% firstof y | %}"
+      "{% firstof | upper %}"
+      "{% firstof y || upper %}"))
   (testing "the variables of a template"
     (is (= #{:xs :ys :x :z}
            (known-variables "{% for i in xs | default:@ys %}{{i}}{% endfor %}{% with a=x | default:@z %}{{a}}{% endwith %}"))))
