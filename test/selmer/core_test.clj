@@ -896,6 +896,24 @@
       "src=\"/A\""        "{% script url | upper %}"
       "href=\"/A\""       "{% style url | upper %}"
       "async src=\"/A\""  "{% script url | upper async=xs | not-empty %}"))
+  (testing "if"
+    (are [expected condition] (= expected (render (str "{% if " condition " %}yes{% else %}no{% endif %}")
+                                                  {:x "Ab" :xs [1] :none []}))
+      "no"  "any xs | empty?"
+      "no"  "any y xs | empty?"
+      "yes" "any y none | empty?"
+      "yes" "not any xs | empty?"
+      "yes" "all y | default:x"
+      "yes" "none | empty?"
+      "yes" "not xs | empty?"
+      "yes" "x | upper = \"AB\""
+      "yes" "\"AB\" = x | upper"
+      "yes" "xs | count < x | length")
+    (is (= "c" (render "{% if y %}a{% elif any xs | empty? %}b{% else %}c{% endif %}" {:xs [1]}))))
+  (testing "ifequal and ifunequal"
+    (are [template] (= "yes" (render template {:x "Ab"}))
+      "{% ifequal x | upper \"AB\" %}yes{% endifequal %}"
+      "{% ifunequal x | upper x %}yes{% endifunequal %}"))
   (testing "firstof"
     (are [expected template] (= expected (render template {:x "Ab"}))
       "AB" "{% firstof x | upper %}"
@@ -909,16 +927,26 @@
     (are [template] (thrown-with-msg? Exception #"nope" (render template {:xs [1] :x 1}))
       "{% for x in xs | nope %}{{x}}{% endfor %}"
       "{% with a=x | nope %}{{a}}{% endwith %}"
-      "{% firstof x | nope|upper %}"))
+      "{% firstof x | nope|upper %}"
+      "{% if any x | nope %}a{% endif %}"))
   (testing "it's still an error if there's nothing on one side of the pipe"
     (are [template] (thrown? Exception (render template {:x 1}))
       "{% with a=x | %}{{a}}{% endwith %}"
       "{% firstof y | %}"
       "{% firstof | upper %}"
-      "{% firstof y || upper %}"))
+      "{% firstof y || upper %}"
+      "{% if x | %}a{% endif %}"
+      "{% if | upper %}a{% endif %}"
+      "{% if x || upper %}a{% endif %}"
+      "{% ifequal x | %}a{% endifequal %}"))
   (testing "the variables of a template"
     (is (= #{:xs :ys :x :z}
-           (known-variables "{% for i in xs | default:@ys %}{{i}}{% endfor %}{% with a=x | default:@z %}{{a}}{% endwith %}"))))
+           (known-variables "{% for i in xs | default:@ys %}{{i}}{% endfor %}{% with a=x | default:@z %}{{a}}{% endwith %}")))
+    (is (= #{:xs :x :y}
+           (known-variables "{% if any xs | empty? %}{% firstof x | default:@y %}{% endif %}"))))
+  (testing "a pipe is text in cycle and now"
+    (is (= "a|b" (render "{% for x in xs %}{% cycle a | b %}{% endfor %}" {:xs [1 2 3]})))
+    (is (re-matches #"\d{4} \| \d{4}" (render "{% now yyyy | yyyy %}" {}))))
   (testing "a custom tag gets its args the way they are written"
     (add-tag! :show-args (fn [args _] (string/join "," args)))
     (is (= "a,|,b" (render "{% show-args a | b %}" {})))

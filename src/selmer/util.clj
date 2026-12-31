@@ -227,13 +227,16 @@
                   (fn [^String match]
                     (if (.startsWith match "\"") match "|"))))
 
+(def ^:private tags-with-filters
+  #{"if" "elif" "ifequal" "ifunequal" "firstof" "for" "with" "script" "style"})
+
 (defn- join-tag-filters
-  "These tags would ignore a filter with spaces around the pipe. In the other ones a pipe is
-  an arg of its own, and custom tags get their args the way they're written."
+  "The spaces around a pipe don't matter in tags that can have filters. In cycle and now a
+  pipe is text, and custom tags get their args the way they're written."
   [tag-type text]
   (let [[_ tag-name args] (when (and (= :expr tag-type) (spaced-pipe? text))
                             (re-matches #"(?s)\s*([^\s\"]+)(.*)" text))]
-    (if (#{"for" "with" "script" "style" "firstof"} tag-name)
+    (if (contains? tags-with-filters tag-name)
       (str tag-name (join-filters args))
       text)))
 
