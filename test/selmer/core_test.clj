@@ -876,6 +876,42 @@
       "[:safe][draft]"  [:safe "draft"]
       "[:safe][[1 2]]"  [:safe [1 2]])))
 
+(deftest filters-with-spaces-around-the-pipe
+  (testing "for"
+    (are [items] (= "123" (render (str "{% for x in " items " %}{{x}}{% endfor %}") {:xs [3 1 2]}))
+      "xs | sort"
+      "xs| sort"
+      "xs |sort"
+      "xs  |\n  sort"
+      "xs | sort | take:3"
+      "ys | default:@xs | sort"))
+  (testing "with"
+    (is (= "AB ab" (render "{% with a=x | upper b=x | lower %}{{a}} {{b}}{% endwith %}" {:x "Ab"}))))
+  (testing "include and embed"
+    (are [tag] (= "AB ab" (render-files {"main.txt" tag "part.txt" "{{a}} {{b}}"} {:x "Ab"}))
+      "{% include \"part.txt\" with a=x | upper b=x | lower %}"
+      "{% embed \"part.txt\" with a=x | upper b=x | lower %}{% endembed %}"))
+  (testing "script and style"
+    (are [expected template] (string/includes? (render template {:url "/a" :xs [1]}) expected)
+      "src=\"/A\""        "{% script url | upper %}"
+      "href=\"/A\""       "{% style url | upper %}"
+      "async src=\"/A\""  "{% script url | upper async=xs | not-empty %}"))
+  (testing "text in doublequotes stays the same"
+    (are [expected template] (= expected (render template {}))
+      "a | b"   "{% with a=x | default:\"a | b\" %}{{a}}{% endwith %}"
+      "a | b c" "{% with a=\"a | b\" b=\"c\" %}{{a}} {{b}}{% endwith %}"))
+  (testing "a filter that doesn't exist"
+    (are [template] (thrown-with-msg? Exception #"nope" (render template {:xs [1] :x 1}))
+      "{% for x in xs | nope %}{{x}}{% endfor %}"
+      "{% with a=x | nope %}{{a}}{% endwith %}"))
+  (testing "the variables of a template"
+    (is (= #{:xs :ys :x :z}
+           (known-variables "{% for i in xs | default:@ys %}{{i}}{% endfor %}{% with a=x | default:@z %}{{a}}{% endwith %}"))))
+  (testing "a custom tag gets its args the way they are written"
+    (add-tag! :show-args (fn [args _] (string/join "," args)))
+    (is (= "a,|,b" (render "{% show-args a | b %}" {})))
+    (remove-tag! :show-args)))
+
 (deftest for-missing-list-test
   (testing "the default is used, with or without an empty tag"
     (are [expected items context-map]

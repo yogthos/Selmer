@@ -65,7 +65,7 @@
 
 (defn- parse-including-tag [tag-name tag-str]
   (let [params
-        (tokenize-tag-args (get-tag-params tag-name tag-str))
+        (tokenize-tag-args (join-filters (get-tag-params tag-name tag-str)))
 
         [source & include-args] params
 

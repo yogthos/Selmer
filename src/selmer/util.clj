@@ -200,10 +200,29 @@
     :else
     #"(?:[^\s\"]|\"[^\"]*\")+"))
 
+(defn join-filters
+  "Removes the whitespace around the pipes that are outside of doublequotes. The args of a
+  tag are separated by whitespace, so foo | upper would be three of them."
+  [s]
+  (string/replace s #"\"[^\"]*\"|\s*\|\s*"
+                  (fn [^String match]
+                    (if (.startsWith match "\"") match "|"))))
+
+(defn- join-tag-filters
+  "These tags would ignore a filter with spaces around the pipe. In the other ones a pipe is
+  an arg of its own, and custom tags get their args the way they're written."
+  [tag-type text]
+  (if (and (= :expr tag-type)
+           (string/includes? text "|")
+           (#{"for" "with" "script" "style"} (re-find #"[^\s\"]+" text)))
+    (join-filters text)
+    text))
+
 (defn- tag-info [tag-type text]
   (let [[_ text] (trim-dashes text)
         content  (->> text
                       (check-tag-args)
+                      (join-tag-filters tag-type)
                       (re-seq (content-pattern tag-type text))
                       (remove empty?)
                       (map (fn [^String s] (.trim s))))]
