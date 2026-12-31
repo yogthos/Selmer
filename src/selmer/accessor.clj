@@ -99,10 +99,13 @@
              v)]
      (if (identical? ::missing v) not-found v))))
 
+(defn- has-key? [m k]
+  (not (identical? ::missing (lookup m k ::missing))))
+
 (defn- replace-key [m k v]
-  (if (identical? ::missing (lookup m k ::missing))
-    m
-    (assoc m k v)))
+  (if (has-key? m k)
+    (assoc m k v)
+    m))
 
 (defn- assoc-any
   "Same as assoc, except that k can be any key. A Java map is copied, and a sorted map loses
@@ -143,6 +146,15 @@
         (replace-key (keyword (str k)) v)
         (replace-key (str k) v))
 
+    ;; 007 is the same as 7 if it's not one of the keys
+    (string? k)
+    (if-let [n (when-not (or (has-key? m k) (has-key? m (keyword k)))
+                 (u/parse-index k))]
+      (assoc-key m n v)
+      (-> (assoc-any m k v)
+          (replace-key (keyword k) v)))
+
+    ;; there's no k if the name is only a dot
     :else
     (assoc-any m k v)))
 

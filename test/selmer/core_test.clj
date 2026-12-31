@@ -701,6 +701,13 @@
     (is (= "1" (render "{% with foo.0=1 %}{{foo.0}}{% endwith %}" {})))
     (is (= "16" (render "{% with foo.0=1 %}{{foo.0}}{{foo.1}}{% endwith %}" {:foo [5 6]})))
     (is (= "12" (render "{% with foo..bar=1 foo..bar/baz=2 %}{{foo..bar}}{{foo..bar/baz}}{% endwith %}" {}))))
+  (testing "a name with only a dot isn't an error"
+    (are [expected s] (= expected
+                         (render s {:foo 1 :xs [1 2]})
+                         (render s (sorted-map :foo 1 :xs [1 2])))
+      "1"  "{% with .=5 %}{{foo}}{% endwith %}"
+      "2"  "{% with .=5 foo=2 %}{{foo}}{% endwith %}"
+      "11" "{% for . in xs %}{{foo}}{% endfor %}"))
   (testing "no args"
     (is (= "foo" (render "{% with %}foo{% endwith %}" {})))))
 
@@ -2287,6 +2294,15 @@
       (is (= "5 2" (render "{% with xs.0=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs})))
       (is (= "1 5" (render "{% with xs.01=5 %}{{xs.0}} {{xs.1}}{% endwith %}" {:xs xs}))))
     (is (= "5 2" (render "{% with m.01=5 %}{{m.01}} {{m.02}}{% endwith %}" {:m {"01" 1 "02" 2}})))
+    (testing "and 01 is the same as 1 if there's no key like that"
+      (are [expected m] (= expected (render "{% with m.01=5 %}{{m.01}} {{m.1}}{% endwith %}" {:m m}))
+        "5 5" nil
+        "5 5" {1 2}
+        "5 5" {:1 2}
+        "5 5" (sorted-map "1" 2)
+        "5 2" {1 2 "01" 3}
+        "5 2" {1 2 :01 3}
+        "5 2" (sorted-map :1 2 :01 3)))
     (testing "and there's only one value for the key"
       (is (= "[5 1]" (render "{% with m.5=\"1\" %}{% for k,v in m %}[{{k}} {{v}}]{% endfor %}{% endwith %}" {:m {5 2}})))
       (add-tag! :values (fn [_ context-map] (pr-str (distinct (vals (:m context-map))))))
@@ -2295,6 +2311,11 @@
           {5 2}
           {:5 2}
           {"5" 2})
+        (are [m] (= "(\"1\")" (render "{% with m.05=\"1\" %}{% values %}{% endwith %}" {:m m}))
+          {5 2}
+          {:5 2}
+          {:05 2}
+          {"05" 2})
         (finally (remove-tag! :values)))))
   (testing "a sorted map stays in order, unless the key can't be compared with the others"
     (let [numbers (range 1 13)]
