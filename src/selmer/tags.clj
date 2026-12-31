@@ -350,21 +350,20 @@
   with that name then the pipe is an arg too. It's only an error when it's used, which it isn't
   if there's a value in front of it."
   [args]
-  (if (some #(or (str/starts-with? % "|") (str/ends-with? % "|")) args)
-    (re-seq #"(?:[^\s\"]|\"[^\"]*\")+" (join-filters (str/join " " args) get-filter))
-    args))
+  (re-seq #"(?:[^\s\"]|\"[^\"]*\")+" (join-filters (str/join " " args) get-filter)))
 
 (defn- compile-firstof [args]
   (let [; false has to be left out before it's converted to the string "false"
-        args (mapv #(compile-later compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x)))
-                   (firstof-args args))]
+        args (mapv #(compile-later compile-filter-body % true (fn [x] (when-not (false? (unwrap-safe x)) x))) args)]
     (fn [context-map]
       (or (some #(text (not-blank (% context-map))) args)
           ""))))
 
 (defn first-of-handler [args _ _ _]
-  ;; a filter can be added after the template is parsed
-  (compile-later compile-firstof args))
+  (if (some #(or (str/starts-with? % "|") (str/ends-with? % "|")) args)
+    ;; a filter can be added after the template is parsed
+    (compile-later (comp compile-firstof firstof-args) args)
+    (compile-firstof args)))
 
 (defn read-verbatim [rdr]
   (first (read-until-tag rdr "endverbatim")))
